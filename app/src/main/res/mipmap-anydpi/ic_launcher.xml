@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="80" android:viewportHeight="80">
+    <!-- Android 7 没有自适应遮罩，在圆形纸面上居中复用前景。 -->
+    <path android:fillColor="@android:color/white"
+        android:pathData="M40,4 A36,36 0,1 1,40 76 A36,36 0,1 1,40 4 Z" />
+    <!-- 只裁剪超出纸面的尾端；不会在旧系统桌面上画出悬空墨迹。 -->
+    <clip-path android:pathData="M40,4 A36,36 0,1 1,40 76 A36,36 0,1 1,40 4 Z" />
+    <group android:translateX="-14" android:translateY="-14">
+        <path
+            android:fillColor="@color/launcher_ink_color"
+            android:fillType="evenOdd"
+            android:pathData="@string/launcher_ink_path" />
+    </group>
+</vector>

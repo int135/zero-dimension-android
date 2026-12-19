@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_background">#241F33</color>
+    <style name="Theme.Write" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/launch_background</item>
+        <item name="android:colorAccent">#CCBEF1</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
