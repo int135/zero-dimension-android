@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- 两种状态共用大脑轮廓，开启时右下角显示对勾。 -->
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000"
+        android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M10.55,5.4C10.55,1.6 5.55,1.6 5.55,5.42C3.35,5.84 2.25,7.94 2.94,9.92C0.83,11.56 1.24,14.85 3.54,15.89C3.04,18.02 4.56,19.95 6.7,19.85C8.35,21.99 10.55,20.84 10.55,18.68V5.4
+        M10.55,5.4C10.55,1.6 16.25,1.6 16.25,5.42C18.45,5.84 19.55,7.94 18.86,9.92Q20.27,11.12 20,12.28
+        M5.55,5.42Q5.55,6.95 6.95,7.68M16.25,5.42Q16.25,6.95 14.85,7.68
+        M10.55,13C10.55,10.93 9.68,9.99 8.4,9.91M10.55,14.5Q11.1,11.94 13.8,11.76
+        M3.54,15.89Q4.38,13.85 6.48,13.8"/>
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#FF000000"
+        android:strokeWidth="1.95" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M13.95,18.43L16.32,20.8L21.7,15.42"/>
+</vector>
