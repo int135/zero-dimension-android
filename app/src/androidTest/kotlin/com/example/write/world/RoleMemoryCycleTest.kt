@@ -11,6 +11,60 @@ import org.junit.Test
 class RoleMemoryCycleTest {
     private val store = CreativeStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
 
+    @Test fun reactionsKeepOngoingWorkButNewTasksReplaceIt() {
+        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+            StateOwner("lin","小林",StateScope.Role,StateSnapshot("""{"正在做的事":"画纸鸢","穿着":"围裙"}"""))))
+        val reaction = "（停下笔，望向窗外）雨下起来了。"
+        val glance = StateChange("角色：小林","set","/正在做的事","望向窗外",reaction)
+        assertTrue(frame.turnCommit(listOf(glance),emptyList(),reaction,"").writes.isEmpty())
+        assertTrue(frame.explicitFacts("小林正在侧耳倾听。",fromReply=true).isEmpty())
+        val change = "小林开始修闹钟。"
+        val updated = frame.turnCommit(null,frame.explicitFacts(change),"好。",change).writes.single().next
+        assertTrue("修闹钟" in updated && "围裙" in updated && "画纸鸢" !in updated)
+    }
+
+    @Test fun historicalProseIsEscapedAndNeverReplaysStateChanges() {
+        val old = "林安说：\"你好\"\n林安然笑了。"
+        val history = listOf(CreativeMessage(1, "user", "谁来了？", true), CreativeMessage(2, "assistant", old, true))
+        val plan = packCreativeTurn("", "人设", "现在呢？", history, CreativeCheckpoint(), emptyList(), "")
+        val messages = plan.withReplyFormat(INPUT_BUDGET)
+        val previous = org.json.JSONObject(messages.single { it.role == "assistant" }.text)
+        assertEquals(old, previous.getString("reply"))
+        assertEquals(0, previous.getJSONArray("stateChanges").length())
+        assertEquals("现在呢？", messages.last().text)
+        assertEquals(old, plan.messages.single { it.role == "assistant" }.text)
+        assertEquals(plan.messages, plan.withReplyFormat(plan.messages.sumOf { estimateCreativeTokens(it.text) }))
+    }
+
+    @Test fun namedRoleAnswersKeepOverlappingNamesAndThePlayerSeparate() {
+        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+            StateOwner("a", "林安", StateScope.Role, StateSnapshot("""{"穿着":"灰毛衣"}""")),
+            StateOwner("b", "林安然", StateScope.Role, StateSnapshot("""{"穿着":"白外套"}"""))))
+        val question = requireNotNull(frame.roleAnswer("林安然，你穿了啥？", "林安走进来。"))
+        assertEquals("林安然", question.name)
+        assertTrue("白外套" in question.instruction)
+        assertFalse("灰毛衣" in question.instruction)
+        assertEquals("林安", frame.roleAnswer("你穿的是什么？", "只让林安回答。")?.name)
+        assertNull(frame.roleAnswer("你们穿的是什么？", "林安点头。"))
+        assertNull(frame.roleAnswer("我穿的是什么？", "林安点头。"))
+        assertNull(frame.roleAnswer("林安和林安然穿了啥？", ""))
+    }
+
+    @Test fun immediateQuestionUsesNewOutfitWithoutMutatingTheOldSnapshot() {
+        val old = StateSnapshot("""{"穿着":"灰毛衣","饮食记录":["茶"],"正在做的事":"画画"}""")
+        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+            StateOwner("a","小林",StateScope.Role,old),
+            StateOwner("b","小雨",StateScope.Role,StateSnapshot("""{"穿着":"白外套"}"""))))
+        val query = requireNotNull(frame.stateInquiry("小林，你穿了啥，正在干嘛？",
+            "小林换上了银色夹克。小林正在修钟。小林还没吃蛋糕。"))
+        for (term in listOf("银色夹克","茶","修钟")) assertTrue(term in query)
+        for (term in listOf("灰毛衣","白外套","画画","蛋糕")) assertFalse(term in query)
+        assertTrue("灰毛衣" in frame.owners.first().snapshot.json)
+        assertNull(frame.stateInquiry("你穿的是什么？",""))
+        assertTrue(frame.neutralProse("风铃响了。","两声。"))
+        assertFalse(frame.neutralProse("小林正在看书。","嗯。"))
+    }
+
     @Test fun upgradePreservesOriginalHistoryAndIsolatesPreviouslyRestartedCopies() {
         android.database.sqlite.SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE copies(state_enabled INTEGER, memory_cycle INTEGER)")
@@ -147,6 +201,11 @@ class RoleMemoryCycleTest {
             for (term in listOf("绿外套", "牛奶", "看书", "旧秘密", "本会话 玩家")) assertFalse(term in wire)
             val misplaced = """{"replies":[{"name":"小林","text":"知道了。","stateChanges":[]}]}"""
             assertEquals("知道了。",request.parse(misplaced).single().text)
+            val cut = """{"replies":[{"name":"小林","text":"听见了。"}],"stateChanges":[{"target":"""
+            assertEquals("听见了。",request.parse(request.completedReply(cut,"length")).single().text)
+            assertTrue(runCatching { request.completedReply(cut.substringBefore("听见"),"length") }.isFailure)
+            assertTrue(runCatching { request.completedReply(cut,"content_filter") }.isFailure)
+            assertTrue(runCatching { request.copy(track=false).completedReply(cut,"length") }.isFailure)
             repo.sendSplit(id, WorldInput(scene="小林穿着蓝衬衣。"),target="小林")
             val now = load().request("请继续", "小林", true).messages.last().text
             assertTrue("蓝衬衣" in now)

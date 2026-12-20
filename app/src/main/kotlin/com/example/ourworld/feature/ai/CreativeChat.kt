@@ -130,6 +130,7 @@ internal fun Chat(
     var error by remember(repository) { mutableStateOf<String?>(null) }
     var memoryOn by remember(repository) { mutableStateOf<Boolean?>(null) }
     var dormantMemory by remember(repository) { mutableStateOf(false) }
+    var editRoles by remember(repository, thread) { mutableStateOf(false) }
     var inspectMemory by remember(repository, thread) { mutableStateOf(false) }
     var memoryNotice by remember(repository) { mutableStateOf<String?>(null) }
     var recoveryNotice by remember(repository) { mutableStateOf<String?>(null) }
@@ -369,6 +370,8 @@ internal fun Chat(
             memoryOn = enabled
         } catch (failure: Exception) { showError(failure) }
     }
+    // 复用当前副本的角色编辑器，关闭后继续原会话并保留草稿。
+    if (editRoles) CreativeSettingsDialog(repository, thread, onDismiss = { editRoles = false })
     if (inspectMemory) CreativeSettingsDialog(repository, thread, onDismiss = { inspectMemory = false }, memory = true)
     val completedInputs = remember(messages) { messages.filter { it.role == "assistant" && it.complete }
         .mapNotNull { it.inputId }.toSet() }
@@ -444,7 +447,7 @@ internal fun Chat(
         }
         // 工具栏紧贴输入框，键盘弹出时与输入区一起上移。
         BoxWithConstraints(Modifier.fillMaxWidth().keepContentDrag()) {
-            val compact = maxWidth < 288.dp
+            val compact = maxWidth < 240.dp
             val tools = if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
             Row(tools.testTag("creative.composer-tools"), verticalAlignment = Alignment.CenterVertically) {
                 AiToolButton(R.drawable.ic_ai_new_chat, "新对话", canUseActions, ::startNewThread)
@@ -459,11 +462,6 @@ internal fun Chat(
                         }
                     }
                 })
-                CreativeContinuationButton(
-                    enabled = canUseActions && overview?.ready == true,
-                    onContinue = { send(DEFAULT_CONTINUATION_WORDS) },
-                    onCustomize = { customContinuation = true },
-                )
                 com.example.write.RoleMemoryTool(memoryOn, canUseActions, "creative.role-memory",
                     "AI 创作当前副本", onInspect = { inspectMemory = true }, dormant = dormantMemory) { enabled ->
                     updating = true
@@ -475,14 +473,21 @@ internal fun Chat(
                             memoryOn = enabled
                             memoryNotice = when {
                                 !enabled -> "已关闭并清空本副本的角色记忆"
-                                repository.characters().isEmpty() -> "角色记忆已开启，请先在创作设定中添加角色"
+                                repository.characters().isEmpty() -> "角色记忆已开启，请从「…」菜单进入「角色设定」添加角色"
                                 else -> "角色记忆已开启，从下一轮开始更新"
                             }
                         } catch (failure: Exception) { showError(failure) }
                         finally { updating = false }
                     }
                 }
-                CreativeMoreMenu(canUseActions) { focus.clearFocus(); oneLine = true }
+                CreativeMoreMenu(
+                    enabled = canUseActions,
+                    canContinue = canUseActions && overview?.ready == true,
+                    onOneLine = { focus.clearFocus(); oneLine = true },
+                    onContinue = { send(DEFAULT_CONTINUATION_WORDS) },
+                    onCustomize = { focus.clearFocus(); customContinuation = true },
+                    onRoles = { focus.clearFocus(); editRoles = true },
+                )
                 if(!compact) Spacer(Modifier.weight(1f))
                 AiToolButton(R.drawable.ic_plot_quote,"参考概要",canUseActions,onClick={focus.clearFocus();showUsedPlot=true},
                     modifier=Modifier.testTag("creative.plot-reference"))

@@ -13,6 +13,8 @@ class CharacterStateTest {
         assertTrue(asksAboutState("你穿了啥？之前吃过什么？"))
         assertTrue(asksAboutState("你在干嘛"))
         assertFalse(asksAboutState("窗外有一只鸟。"))
+        assertFalse(asksAboutState("你明天打算穿什么？"))
+        assertFalse(asksAboutState("你想吃什么？"))
     }
 
     private val role = StateOwner("a", "小蓝", StateScope.Role, StateSnapshot())

@@ -11,6 +11,31 @@ import org.junit.Test
 class CreativeComposerTest {
     @get:Rule val compose = createComposeRule()
 
+    // 菜单内轻点仍直接续写，长按只进入字数设置。没有模型时也能管理角色。
+    @Test fun menuPreservesBothContinuationGesturesAndIndependentRoleAccess() {
+        val ready = mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            WriteTheme {
+                CreativeMoreMenu(true, ready.value, {}, { actions.add("续写") },
+                    { actions.add("字数") }, { actions.add("角色") })
+            }
+        }
+        val more = compose.onNodeWithTag("creative.more")
+        val next = compose.onNodeWithTag("creative.continue")
+        more.performClick()
+        next.assertIsNotEnabled()
+        compose.onNodeWithTag("creative.roles").assertIsEnabled().performClick()
+        compose.runOnIdle { ready.value = true }
+        more.performClick()
+        next.assertIsEnabled().performTouchInput { longClick() }
+        next.assertDoesNotExist()
+        more.performClick()
+        next.performClick()
+        next.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("角色", "字数", "续写"), actions) }
+    }
+
     // 模拟模型就绪及生成中，实际点击框内发送和停止，不接入真实服务。
     @Test fun oneFieldSendsEitherDraftOrBothAndStillStopsWhileLocked() {
         val data = mutableStateOf(CreativeInput())

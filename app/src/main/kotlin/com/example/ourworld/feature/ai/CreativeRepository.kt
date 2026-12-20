@@ -21,9 +21,8 @@ import com.example.ourworld.feature.ai.state.isConfirmedStateFragment
 import com.example.ourworld.feature.ai.state.parseRecoveredState
 import com.example.ourworld.feature.ai.state.explicitFacts
 import com.example.ourworld.feature.ai.state.turnCommit
-import com.example.ourworld.feature.ai.state.StateScope
-import com.example.ourworld.feature.ai.state.asksAboutState
-import com.example.ourworld.feature.ai.state.stateInquiry
+import com.example.ourworld.feature.ai.state.neutralProse
+import com.example.ourworld.feature.ai.state.roleAnswer
 import com.example.ourworld.feature.ai.state.projectState
 import com.example.ourworld.feature.ai.state.putStateValue
 import com.example.ourworld.feature.ai.state.stateContext
@@ -33,6 +32,7 @@ import com.example.ourworld.feature.ai.state.stateRecoveryContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.sync.withLock
@@ -97,7 +97,7 @@ internal class CreativeRepository(
         val early = if (boundary != null) "" else thread?.let { store.checkpoint(copy.id, it).text }.orEmpty()
         val scale = if (online) 2 else 1
         val contacts = if (boundary != null) "" else contactEvidence(store.creativeContactExchanges(copy.id, thread,
-            cards.filter { it.name.isNotBlank() && direction.contains(it.name) }.map { it.id }), direction, 400 * scale)
+            cards.mentionedIds(direction)), direction, 400 * scale)
         val cast = creativeCharacterContext(cards, direction, nearby, 850 * scale, state.isNotBlank())
         val interaction = if (memoryEnabled && boundary == null) recentCharacterInteractionContext(cards, direction, thread, copy.recall, nearby, 180 * scale) else ""
         val facts = buildString {
@@ -360,9 +360,9 @@ internal class CreativeRepository(
         val memoryEnabled = cycle != null
         val baseline = if (memoryEnabled) stateBaseline(thread).takeIf { it.owners.isNotEmpty() } else null
         val writable = baseline?.takeIf { it.canTrackChanges() }
-        val inquiry = if (baseline != null && input != null && asksAboutState(input.dialogue) && baseline.explicitFacts(input.scene).isEmpty())
-            stateInquiry(input.dialogue, baseline.owners.filter { it.scope == StateScope.Role }
-                .map { it.name to it.snapshot.json }) else null
+        val question = input?.takeUnless { identityQuestion.containsMatchIn(it.dialogue) }
+            ?.let { baseline?.roleAnswer(it.dialogue, it.scene) }
+        val inquiry = question?.instruction
         val recallQuestion = inquiry != null
         val statePrompt = inquiry ?: baseline?.let(::stateContext).orEmpty()
         val scoped = boundary != null || recallQuestion
@@ -372,9 +372,12 @@ internal class CreativeRepository(
         val history = if (recallQuestion) emptyList() else thread?.let { store.recent(copy.id, it, checkpoint.through) }.orEmpty()
         val cards = chapterCharacters(thread)
         // 快捷续写没有分栏输入，但互动剧情仍须保持同一视角。独立书稿续写沿用作者视角。
-        val turn = creativeStudioTurn(text, input,
-            interactiveContinuation = keepDraft && (chapter == null || history.any { it.splitInput }))
-        val guidanceCost = if (turn.guidance.isEmpty()) 0 else estimateCreativeTokens(turn.guidance)
+        val interactiveContinuation = keepDraft && (chapter == null || history.any { it.splitInput })
+        val novel = cards.size > 1 && (input != null || interactiveContinuation)
+        val respondent = if (novel) addressedSpeaker(cards, input) else null
+        val turn = creativeStudioTurn(text, input, interactiveContinuation).copy(
+            narration = if (novel && !recallQuestion) novelDirection(cards, input, respondent) else "")
+        val guidanceCost = listOf(turn.guidance, turn.narration).filter { it.isNotEmpty() }.sumOf(::estimateCreativeTokens)
         requireChatStorage(text)
         // 在线正文由应用解析角色状态，不启用服务端 JSON 过滤，也不因记忆开关缩减正文预算。
         val freeform = (online || writable == null) && !keepDraft
@@ -406,7 +409,7 @@ internal class CreativeRepository(
         }
         val chapterEnding = previous?.let { store.chapterEnding(copy.id, it.id) }.orEmpty()
         val contactTurns = if (scoped) emptyList() else store.creativeContactExchanges(copy.id, thread,
-            cards.filter { it.name.isNotBlank() && searchText.contains(it.name) }.map { it.id })
+            cards.mentionedIds(searchText))
         val continuationEnding = if (keepDraft) {
             val latest = thread?.let { storyStatus(it)?.chapter?.latest }?.takeIf { it > (boundary ?: 0L) } ?: 0L
             if (story == null && latest == 0L && chapterEnding.isEmpty() && chapter?.canContinue != true && contactTurns.isEmpty()) throw ApiError(422, "先写一段剧情，再使用快捷续写")
@@ -517,13 +520,13 @@ internal class CreativeRepository(
             }
         }
         val plan = if (inquiry != null) {
-            val guide = inquiry + if (online) "只返回角色的回答正文。" else """只输出 {"reply":"角色回答","stateChanges":[]}。"""
+            val guide = inquiry + (if (novel) "只给出一句可直接放进角色引号中的台词，省略姓名标签、旁白和外层引号。\n" else "") + if (online) "只返回角色的回答正文。" else """只输出 {"reply":"角色回答","stateChanges":[]}。"""
             packCreativeTurn("", guide, turn.content, emptyList(), CreativeCheckpoint(), emptyList(), "", inputBudget)
         } else withContext(Dispatchers.Default) {
             packCreativeChatTurn(before, ruleContext, endingContext, turn, statePrompt,
                 uncompressed, checkpoint, candidatesForPrompt, keywordText, inputBudget)
         }
-        val messages = plan.messages
+        val messages = if (novel && writable != null && !recallQuestion) plan.withReplyFormat(inputBudget) else plan.messages
         val references = plan.references
         if (plan.excerpted) emit(JSONObject().put("memoryNotice", "较早对话已按本轮内容摘录，完整记录仍保存在本机。"))
         if (keepDraft && history.isEmpty() && story == null && manuscript.isEmpty() &&
@@ -539,6 +542,8 @@ internal class CreativeRepository(
         var storedBytes = 0
         val parser = if (state == null) null else StateResponseParser(online = online)
         val leading = StringBuilder()
+        val narration = if (novel && !recallQuestion) NovelProse(respondent) else null
+        val shortAnswer = if (novel && recallQuestion) StringBuilder() else null
 
         suspend fun appendReply(incoming: String) {
             if (incoming.isEmpty()) return
@@ -568,6 +573,25 @@ internal class CreativeRepository(
             if (part.length < chunk.length) throw ApiError(422, "本机已保留前 $CREATIVE_REPLY_LIMIT 字，回复达到长度上限")
         }
 
+        // 先解开模型的状态协议，再处理小说正文，界面、历史和本地状态提取共享同一份文本。
+        suspend fun acceptProse(part: String) {
+            if (shortAnswer == null) appendReply(narration?.accept(part) ?: part)
+            else {
+                if (shortAnswer.length + part.length > CHAT_ROW_BYTES) throw ApiError(413, "角色回答过长")
+                shortAnswer.append(part)
+            }
+        }
+
+        // 正常结束和连接中断都要保留尚未遇到标点的末句。先取出再发送，避免重复写入。
+        suspend fun flushProse() {
+            narration?.let { appendReply(it.finish()) }
+            if (question != null && shortAnswer != null && shortAnswer.isNotEmpty()) {
+                val raw = shortAnswer.toString()
+                shortAnswer.clear()
+                appendReply(namedAnswer(question.name, raw))
+            }
+        }
+
         try {
             var finishReason: String? = null
             var refused = false
@@ -579,9 +603,14 @@ internal class CreativeRepository(
                 onEmptyJsonRetry = { emit(JSONObject().put("recoveryNotice", "模型返回空内容，正在重试…")) },
                 onRefusal = { refused = true },
                 onFinishReason = { finishReason = it.lowercase() })
-                .collect { chunk -> appendReply(parser?.accept(chunk) ?: chunk) }
+                .catch { failure ->
+                    flushProse()
+                    throw failure
+                }
+                .collect { chunk -> acceptProse(parser?.accept(chunk) ?: chunk) }
             val result = parser?.finish()
-            result?.let { appendReply(it.replyRemainder) }
+            result?.let { acceptProse(it.replyRemainder) }
+            flushProse()
             val truncated = finishReason == "length" || finishReason == "content_filter"
             if (finishReason == "length" && answer.isNotBlank())
                 emit(JSONObject().put("memoryNotice", "模型达到长度上限，已收正文保留为未完成。"))
@@ -600,8 +629,9 @@ internal class CreativeRepository(
                     val proposed = if (recallQuestion) {
                         writable.turnCommit(emptyList(), direct, "", sceneEvidence)
                     } else {
-                        val facts = direct + writable.explicitFacts(body)
-                        writable.turnCommit(result.changes, facts, body, sceneEvidence, result.problem)
+                        val facts = direct + writable.explicitFacts(body, fromReply = true)
+                        val neutral = online && result.missingChanges && facts.isEmpty() && writable.neutralProse(sceneEvidence, body)
+                        writable.turnCommit(if (neutral) emptyList() else result.changes, facts, body, sceneEvidence, result.problem)
                     }
                     state = proposed
                     val problem = proposed.problem
@@ -672,7 +702,7 @@ internal class CreativeRepository(
                 }
                 val recovered = parseRecoveredState(packet.toString(), evidence)
                 val changes = recovered.changes ?: return@withTimeoutOrNull unconfirmed(recovered.problem ?: "补取缺少状态数据")
-                val facts = baseline.explicitFacts(scene) + baseline.explicitFacts(reply)
+                val facts = baseline.explicitFacts(scene) + baseline.explicitFacts(reply, fromReply = true)
                 baseline.turnCommit(changes, facts, reply, scene).let { commit ->
                     commit.problem?.let { unconfirmed("补取的数据未通过校验：$it") } ?: commit
                 }

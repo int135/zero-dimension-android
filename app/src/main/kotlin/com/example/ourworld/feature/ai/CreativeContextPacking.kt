@@ -2,12 +2,30 @@ package com.example.ourworld.feature.ai
 
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.core.data.LocalModelMessage
+import org.json.JSONObject
 
 
 internal const val INPUT_BUDGET = 6500 // estimate, not the vocabulary of any one local model
 // Bound added references/history separately from the user's current freeform text.
 internal fun freeformTurnBudget(historyBudget: Int, live: String): Int = historyBudget + estimateCreativeTokens(live)
 internal const val CREATIVE_SUMMARY_TOKENS = 450
+
+// 模型会模仿上一轮的纯正文，导致遗漏状态数组。仅对发往模型的历史回复加外层格式，
+// 不回放已执行过的变更，当前事实仍取自状态快照。空间不足时优先保留最近一轮的格式。
+internal fun PackedTurn.withReplyFormat(budget: Int): List<LocalModelMessage> {
+    var space = budget - messages.sumOf { estimateCreativeTokens(it.text) }
+    val formatted = messages.toMutableList()
+    for (index in messages.indices.reversed()) {
+        val message = messages[index]
+        if (message.role != "assistant") continue
+        val wrapped = """{"reply":${JSONObject.quote(message.text)},"stateChanges":[]}"""
+        val extra = estimateCreativeTokens(wrapped) - estimateCreativeTokens(message.text)
+        if (extra > space) break
+        formatted[index] = message.copy(text = wrapped)
+        space -= extra
+    }
+    return formatted
+}
 
 internal fun CreativeCheckpoint.validated(boundaryExists: Boolean): CreativeCheckpoint = when {
     through == 0L && text.isBlank() -> copy(text = "")
@@ -177,6 +195,6 @@ internal fun packCreativeChatTurn(
     query: String,
     budget: Int = INPUT_BUDGET,
 ): PackedTurn {
-    val notes = listOf(sceneRule, ending, turn.guidance, state).filter(String::isNotBlank).joinToString("\n")
+    val notes = listOf(sceneRule, ending, turn.guidance, state, turn.narration).filter(String::isNotBlank).joinToString("\n")
     return packCreativeTurn(before, notes, turn.content, history, checkpoint, candidates, query, budget)
 }

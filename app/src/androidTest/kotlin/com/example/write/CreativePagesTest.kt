@@ -1,6 +1,7 @@
 package com.example.write
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -41,10 +42,26 @@ class CreativePagesTest {
             }
             // 顶栏选择副本，输入栏只留角色记忆和更多菜单等会话工具。
             node("creative.one-line").assertDoesNotExist()
-            compose.onNode(hasTestTag("creative.more") and hasAnyAncestor(hasTestTag("creative.composer-tools"))).performClick()
+            node("creative.continue").assertDoesNotExist()
+            node("creative.roles").assertDoesNotExist()
+            compose.onNodeWithContentDescription("快捷续写").assertDoesNotExist()
+            node("creative.input").performTextReplacement("还没发送的剧情")
+            // 编辑草稿时软键盘会移动工具栏。按菜单按钮的点击语义触发，避免使用移动中的旧坐标。
+            val more = compose.onNode(hasTestTag("creative.more") and hasAnyAncestor(hasTestTag("creative.composer-tools")))
+            more.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5000) { node("creative.continue").isDisplayed() && node("creative.roles").isDisplayed() }
+            node("creative.continue").assertIsDisplayed().assertTextEquals("快捷续写")
+            node("creative.roles").assertIsDisplayed().assertTextEquals("角色设定").performClick()
+            compose.waitUntil(5000) { compose.onAllNodes(hasText("新增角色")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("新增角色").assertIsDisplayed()
+            compose.onNodeWithText("关闭").performClick()
+            node("creative.input").assertTextContains("还没发送的剧情").performTextClearance()
+            more.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5000) { node("creative.one-line").isDisplayed() }
             node("creative.one-line").assertIsDisplayed().performClick()
+            compose.waitUntil(5000) { compose.onNodeWithText("取消").isDisplayed() }
             compose.onNodeWithText("一句话写作").assertIsDisplayed()
-            pressBack()
+            compose.onNodeWithText("取消").performClick()
             compose.waitUntil(5000) { compose.onAllNodes(hasTestTag("creative.role-memory") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasTestTag("creative.role-memory") and hasAnyAncestor(hasTestTag("creative.composer-tools"))).assertIsDisplayed()
             compose.onNode(hasTestTag("creative.pick-copy") and hasAnyAncestor(hasTestTag("creative.tabs"))).assertIsDisplayed().performClick()

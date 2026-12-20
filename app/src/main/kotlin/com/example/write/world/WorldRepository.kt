@@ -26,8 +26,7 @@ internal interface WorldModel {
     suspend fun complete(request: WorldRequest): String
 }
 
-private class ConfiguredModel(app: Context) : WorldModel {
-    private val client = LocalModelClient(app)
+internal class ConfiguredModel(private val client: LocalModelClient) : WorldModel {
     override val online = client.online
 
     override suspend fun complete(request: WorldRequest): String {
@@ -41,8 +40,7 @@ private class ConfiguredModel(app: Context) : WorldModel {
             if (result.length + it.length > 12000) throw ApiError(422, "回复过长，本轮未保存。")
             result.append(it)
         }
-        if (reason != "stop") throw ApiError(422, "回复被中断或达到上限，本轮未保存。")
-        return result.toString()
+        return request.completedReply(result.toString(), reason)
     }
 }
 
@@ -51,7 +49,7 @@ internal class WorldRepository(
     private val model: () -> WorldModel,
 ) {
     constructor(context: Context) : this(WorldDatabase(CreativeStore.get(context)),
-        { ConfiguredModel(context.applicationContext) })
+        { ConfiguredModel(LocalModelClient(context.applicationContext)) })
 
     suspend fun load() = run { store.read() }
 

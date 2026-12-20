@@ -129,7 +129,7 @@ class WorldScreenTest {
         val tools = compose.onNodeWithTag("world.composer-tools").fetchSemanticsNode().boundsInRoot
         val size = with(compose.density) { 48.dp.toPx() }
         if (tools.width + 1 >= size * 6) {
-            val positions = listOf("pick-place", "pick-chat", "invite", "memory", "role-memory", "more").map { id ->
+            val positions = listOf("pick-place", "pick-chat", "invite", "role-memory", "more").map { id ->
                 compose.onNodeWithTag("world.$id").fetchSemanticsNode().boundsInRoot
             }
             assertEquals(tools.left, positions.first().left, 1f)
@@ -164,11 +164,16 @@ class WorldScreenTest {
         click("小蓝")
         compose.onNodeWithTag("world.confirm").performClick()
         waitFor(hasTestTag("world.draft") and isEnabled())
-        compose.onNodeWithContentDescription("查看继承记忆").performClick()
+        compose.onNodeWithContentDescription("查看继承记忆").assertDoesNotExist()
+        compose.onNodeWithTag("world.memory").assertDoesNotExist()
+        compose.onNodeWithTag("world.more").performClick()
+        compose.onNodeWithTag("world.memory").assertTextEquals("继承剧情").assertIsDisplayed().performClick()
         compose.onAllNodesWithTag("world.overlay").assertCountEquals(1)
         compose.onNodeWithTag("world.inherited-overview").assertTextEquals("虚构测试：曾经约好画素描。")
         click("小蓝")
         compose.onNodeWithTag("world.inherited-overview").assertTextEquals("虚构测试：曾经约好画素描。")
+        compose.onNodeWithContentDescription("返回面板").performClick()
+        compose.onNodeWithText("继承剧情").assertIsDisplayed()
         compose.onNodeWithContentDescription("关闭面板").performClick()
         pick("chat")
         click("会话 1")
@@ -238,7 +243,7 @@ class WorldScreenTest {
         tag("more").performClick()
         for (removed in listOf("删除场景","删除会话","重命名会话","在场角色","会话操作"))
             compose.onNodeWithText(removed).assertDoesNotExist()
-        for (kept in listOf("操作","共同进度","续写","指定回应")) compose.onNodeWithText(kept).assertExists()
+        for (kept in listOf("操作","共同进度","续写","指定回应","继承剧情")) compose.onNodeWithText(kept).assertExists()
         icon("关闭面板").performClick()
         tag("pick-chat").performClick()
         icon("编辑会话：要编辑的").assertWidthIsEqualTo(48.dp).performClick()

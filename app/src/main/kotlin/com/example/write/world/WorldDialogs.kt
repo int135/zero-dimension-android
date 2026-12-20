@@ -105,6 +105,8 @@ internal fun BoxScope.WorldOverlay(ui: WorldController, world: World?, scene: Wo
                             ui.open(); ui.continueConversation(chat)
                         }
                         if (chat.present.isNotEmpty()) PanelRow("指定回应", ui) { ui.advancePanel(WorldPanel.TARGET) }
+                        // 查看当前会话继承的同副本剧情，返回时还在操作菜单。
+                        PanelRow("继承剧情", ui, tag = "world.memory") { ui.advancePanel(WorldPanel.INHERITED_MEMORY) }
                     }
                     PanelRow("共同进度", ui) { ui.advancePanel(WorldPanel.NOTES) }
                 }

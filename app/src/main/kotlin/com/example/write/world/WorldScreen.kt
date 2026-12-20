@@ -243,8 +243,9 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
     // Share the old creative page's existing AiLayout margins; do not inset the composer again.
     Column(Modifier.fillMaxWidth().keepContentDrag().testTag("world.composer"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Seven 48dp tools; the input mode is part of the field itself.
-            val sizing = if (maxWidth < 336.dp) Modifier.horizontalScroll(rememberScrollState()).width(336.dp)
+            // 继承剧情移入操作菜单，剩下六个按钮各保留 48dp 的点击区域。
+            val toolsWidth = 48.dp * 6
+            val sizing = if (maxWidth < toolsWidth) Modifier.horizontalScroll(rememberScrollState()).width(toolsWidth)
                 else Modifier.fillMaxWidth()
             Row(sizing.testTag("world.composer-tools"), verticalAlignment = Alignment.CenterVertically) {
                 WorldComposerTool(R.drawable.ic_world_scene, scene?.let { "场景：${it.place}" } ?: "选择场景",
@@ -255,8 +256,6 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
 
                 WorldComposerTool(R.drawable.ic_world_invite, "邀请角色或让角色离开", enabled && world != null,
                     "world.invite") { show(WorldPanel.INVITE) }
-                WorldComposerTool(R.drawable.ic_ai_memory, "查看继承记忆", enabled && world != null,
-                    "world.memory") { show(WorldPanel.INHERITED_MEMORY) }
                 key(world?.id, world?.activeConversationId) {
                     var inspect by remember { mutableStateOf(false) }
                     com.example.write.RoleMemoryTool(world?.memoryEnabled, enabled && world != null,

@@ -7,6 +7,7 @@ import com.example.write.contacts.ContactExchange
 import com.example.write.contacts.contactEvidence
 import com.example.write.contacts.contactResponder
 import com.example.ourworld.feature.ai.state.stateInquiry
+import com.example.ourworld.feature.ai.state.asksAboutState
 import com.example.ourworld.feature.ai.state.StateChange
 import com.example.ourworld.feature.ai.state.parseStateChanges
 import org.json.JSONObject
@@ -82,8 +83,9 @@ internal fun World.request(
     // 关闭再开后只向模型提供本周期见闻，不把旧私信和跨场景概要重新拼入。
     val cycle = activeConversation?.memoryCycle ?: 0L
     val restarted = memoryEnabled && cycle > 1L
-    val lookup = if (memoryEnabled) stateInquiry(splitInput?.dialogue ?: text,
-        eligible.map { it.name to currentState(it.id) }) else null
+    val speech = splitInput?.dialogue ?: text
+    val lookup = if (memoryEnabled && asksAboutState(speech)) roleBaseline(present).stateInquiry(
+        speech, splitInput?.scene.orEmpty(), eligible.mapTo(hashSetOf()) { it.id }) else null
     val records = if (restarted || lookup != null) emptyList() else contactHistory(eligible.map { it.id })
     val recipient = contactResponder(eligible.map { it.id to it.name }, records, text)
     val ownMail = records.filter { it.recipient == recipient }
@@ -159,6 +161,30 @@ internal fun World.request(
 }
 
 private fun invalid(): Nothing = throw ApiError(422, "没有收到完整、可辨认的角色回复。本轮未写入，请重试。")
+
+// 只在对白数组完整、后续状态数组被长度上限截断时保留对白。中断正文和过滤结果仍然拒绝。
+private val metadataStart = Regex("""\]\s*,\s*"stateChanges"\s*:\s*\[""")
+internal fun WorldRequest.completedReply(raw: String, reason: String): String {
+    if (reason == "stop") return raw
+    if (track && reason == "length") {
+        val marker = metadataStart.find(raw)
+        if (marker != null) {
+            val body = raw.substring(0, marker.range.first + 1) + "}"
+            // 验证整个前缀，避免引号内的 JSON 示例、部分对白或其他顶层字段被误接收。
+            val complete = runCatching {
+                android.util.JsonReader(body.reader()).use { reader ->
+                    reader.beginObject()
+                    require(reader.nextName() == "replies" && reader.peek() == android.util.JsonToken.BEGIN_ARRAY)
+                    reader.skipValue()
+                    reader.endObject()
+                    require(reader.peek() == android.util.JsonToken.END_DOCUMENT)
+                }
+            }.isSuccess
+            if (complete) return body // 发言人、条数与正文仍在 parseTurn 内校验。
+        }
+    }
+    throw ApiError(422, "回复被中断或达到上限，本轮未保存。")
+}
 
 internal fun WorldRequest.parse(raw: String): List<WorldReply> = parseTurn(raw).first
 

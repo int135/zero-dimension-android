@@ -9,7 +9,7 @@ internal fun encodeCreativeTurn(scene: String, speech: String) = JSONObject().ap
 }.toString()
 
 /** Only the live model request uses this envelope. History and undo retain the readable user message. */
-internal data class CreativeTurnEnvelope(val content: String, val guidance: String)
+internal data class CreativeTurnEnvelope(val content: String, val guidance: String, val narration: String = "")
 
 // 互动续写沿用玩家视角，不能把续写指令当作用户说出口的台词。
 internal fun creativeStudioTurn(text: String, input: CreativeInput?, interactiveContinuation: Boolean) =

@@ -16,7 +16,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import com.example.write.R
 import androidx.compose.ui.Modifier
@@ -38,18 +47,48 @@ internal fun AiToolButton(icon: Int, label: String, enabled: Boolean, onClick: (
 
 // 低频创作工具统一放在省略号下，菜单锚点跟随输入栏和软键盘移动。
 @Composable
-internal fun CreativeMoreMenu(enabled: Boolean, onOneLine: () -> Unit) {
+internal fun CreativeMoreMenu(
+    enabled: Boolean,
+    canContinue: Boolean,
+    onOneLine: () -> Unit,
+    onContinue: () -> Unit,
+    onCustomize: () -> Unit,
+    onRoles: () -> Unit,
+) {
     var expanded by remember(enabled) { mutableStateOf(false) }
+    fun select(action: () -> Unit) {
+        expanded = false
+        action()
+    }
     Box {
         AiToolButton(R.drawable.ic_world_more, "更多创作工具", enabled,
             onClick = { expanded = true }, modifier = Modifier.testTag("creative.more"))
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("一句话写作") },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_ai_one_line), null) },
-                onClick = { expanded = false; onOneLine() },
-                modifier = Modifier.testTag("creative.one-line"),
-            )
+            CreativeMenuItem("一句话写作", R.drawable.ic_ai_one_line, "creative.one-line") { select(onOneLine) }
+            CreativeMenuItem("快捷续写", R.drawable.ic_ai_continue, "creative.continue",
+                enabled = canContinue, onLongClick = { select(onCustomize) }) { select(onContinue) }
+            CreativeMenuItem("角色设定", R.drawable.ic_ai_personality, "creative.roles") { select(onRoles) }
         }
+    }
+}
+
+// 整行响应轻点和长按，保留原先的长按设字数操作，避免菜单和内部图标抢点击。
+@Composable
+private fun CreativeMenuItem(
+    label: String, icon: Int, tag: String, enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+) {
+    val color = MaterialTheme.colorScheme.onSurface
+    val tint = if (enabled) color else color.copy(alpha = 0.38f)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
+            .combinedClickable(
+                enabled = enabled, role = Role.Button, onClick = onClick, onLongClick = onLongClick,
+                onLongClickLabel = if (onLongClick == null) null else "设置本次续写字数",
+            ).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = tint)
+        Text(label, Modifier.padding(start = 12.dp), color = tint, style = MaterialTheme.typography.bodyLarge)
     }
 }

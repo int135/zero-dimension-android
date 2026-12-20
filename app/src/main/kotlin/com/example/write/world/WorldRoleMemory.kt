@@ -12,17 +12,20 @@ internal const val WORLD_MEMORY_GUIDE = """
 internal fun World.currentState(roleId: String): String =
     if (!memoryEnabled) "{}" else localTurns.asReversed().firstNotNullOfOrNull { it.roleStates[roleId] } ?: "{}"
 
+internal fun World.roleBaseline(cast: List<WorldRole>) =
+    StateBaseline(StateSchema.characterDefaults(), cast.map {
+        StateOwner(it.id, it.name, StateScope.Role, StateSnapshot(currentState(it.id)))
+    })
+
 internal fun World.trackRoles(
     cast: List<WorldRole>, replies: List<WorldReply>, scene: String, changes: List<StateChange>,
 ): Map<String, String> {
-    val frame = StateBaseline(StateSchema.characterDefaults(), cast.map {
-        StateOwner(it.id, it.name, StateScope.Role, StateSnapshot(currentState(it.id)))
-    })
-    val facts = frame.explicitFacts(scene) + replies.flatMap { frame.explicitFacts(it.text, it.roleId) }
+    val frame = roleBaseline(cast)
+    val facts = frame.explicitFacts(scene) + replies.flatMap { frame.explicitFacts(it.text, it.roleId, fromReply = true) }
     return buildMap {
         for (owner in frame.owners) {
             val text = replies.firstOrNull { it.roleId == owner.id }?.text.orEmpty()
-            val mine = changes.filter { it.target == owner.target || (it.target == null && cast.size == 1) }
+            val mine = changes.filter { it.target?.replaceFirst("角色：","角色:") == owner.target || (it.target == null && cast.size == 1) }
             val direct = facts.filter { it.target == owner.target }
             if (mine.isEmpty() && direct.isEmpty()) continue
             // 每个人只可用自己的应答和本轮场景作证，其他人错误的状态不能覆盖本人的值。
