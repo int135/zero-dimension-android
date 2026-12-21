@@ -27,7 +27,6 @@ import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
 import com.example.ourworld.feature.ai.CreativeScreen
 import com.example.ourworld.feature.ai.CreativeConfigScreen
-import com.example.ourworld.feature.ai.CreativeConfigSection
 import com.example.write.localai.AiConfigurationSheet
 import com.example.write.localai.AiSettings
 import com.example.write.localai.LocalModels
@@ -137,7 +136,7 @@ private fun WriteApp(
     val currentTab = when (here.page) {
         Page.SHELF -> homeTab
         Page.EDIT, Page.READ -> HomeTab.WORKS
-        Page.CONTACTS, Page.STUDIO, Page.WORLD, Page.NOVEL, Page.CREATIVE_CONFIG -> HomeTab.CREATE
+        Page.CONTACTS, Page.STUDIO, Page.WORLD, Page.NOVEL, Page.CREATIVE_CONFIG, Page.WORLD_CONFIG, Page.STYLE_CONFIG -> HomeTab.CREATE
         Page.SETTINGS, Page.TRANSFER -> HomeTab.PERSONAL
     }
     fun fromDrawer(next: Route) {
@@ -145,7 +144,7 @@ private fun WriteApp(
     }
 
     // Drawer-only settings and chapters retain the creative window background, not a swipe slot.
-    val creativeSurface = here.page in creativePages || here.page == Page.CREATIVE_CONFIG || here.page == Page.NOVEL
+    val creativeSurface = here.page in creativePages || here.page in configPages || here.page == Page.NOVEL
     WritePageSurface(creative = creativeSurface) {
         WriteDrawer(
             librarySelected = (here.page == Page.SHELF && homeTab == HomeTab.WORKS) ||
@@ -153,12 +152,13 @@ private fun WriteApp(
             contactsSelected = here.page == Page.CONTACTS,
             studioSelected = here.page == Page.STUDIO,
             worldSelected = here.page == Page.WORLD,
-            creativeConfigSelected = here.page == Page.CREATIVE_CONFIG,
+            creativeConfigSelected = here.page in configPages,
             onLibrary = { exitGuard.navigate { go(Route(Page.SHELF)) } },
             onContacts = { fromDrawer(Route(Page.CONTACTS)) },
             onStudio = { fromDrawer(Route(Page.STUDIO)) },
             onWorld = { fromDrawer(Route(Page.WORLD)) },
-            onCreativeConfig = { fromDrawer(Route(Page.CREATIVE_CONFIG)) },
+            onCreativeConfig = { fromDrawer(Route(it)) },
+            configPage = here.page,
             onSettings = { fromDrawer(Route(Page.SETTINGS)) },
             darkTheme = dark,
             onToggleTheme = onToggleTheme,
@@ -186,7 +186,7 @@ private fun WriteApp(
             BackHandler(enabled = trail.hasParent && !LocalWriteDrawerIsOpen.current, onBack = back)
             val section = creativePages.indexOf(here.page)
             val pick: (Page) -> Unit = { next ->
-                if (here.page == Page.CREATIVE_CONFIG && next == Page.STUDIO) {
+                if (here.page in configPages && next == Page.STUDIO) {
                     fromDrawer(Route(Page.STUDIO)) // Empty settings can still open the editor.
                 } else if (section >= 0 && next != here.page && next in creativePages) {
                     exitGuard.navigate { if (trail.current == here) trail = trail.creativePeer(next) }
@@ -235,7 +235,8 @@ private fun WriteApp(
                                 )
                                 Page.WORLD -> WorldScreen(worldDrafts, onOpenMenu = openMenu,
                                     onNovel = { novelCutoff = it })
-                                Page.CREATIVE_CONFIG -> CreativeConfigScreen(onOpenMenu = openMenu)
+                                Page.CREATIVE_CONFIG, Page.WORLD_CONFIG, Page.STYLE_CONFIG ->
+                                    CreativeConfigScreen(here.page, openMenu, back)
                                 Page.NOVEL -> NovelScreen(onOpenMenu = openMenu)
                                 Page.SETTINGS -> SettingsDestination(back, onBodySize,
                                     onBackup = { go(Route(Page.TRANSFER)) })

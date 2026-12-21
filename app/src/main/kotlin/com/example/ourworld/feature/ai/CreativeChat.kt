@@ -130,6 +130,7 @@ internal fun Chat(
     var error by remember(repository) { mutableStateOf<String?>(null) }
     var memoryOn by remember(repository) { mutableStateOf<Boolean?>(null) }
     var dormantMemory by remember(repository) { mutableStateOf(false) }
+    var showStoryLibrary by remember(repository) { mutableStateOf(false) }
     var editRoles by remember(repository, thread) { mutableStateOf(false) }
     var inspectMemory by remember(repository, thread) { mutableStateOf(false) }
     var memoryNotice by remember(repository) { mutableStateOf<String?>(null) }
@@ -371,6 +372,7 @@ internal fun Chat(
         } catch (failure: Exception) { showError(failure) }
     }
     // 复用当前副本的角色编辑器，关闭后继续原会话并保留草稿。
+    if (showStoryLibrary) CreativeStoryLibraryDialog(repository, scope) { showStoryLibrary = false }
     if (editRoles) CreativeSettingsDialog(repository, thread, onDismiss = { editRoles = false })
     if (inspectMemory) CreativeSettingsDialog(repository, thread, onDismiss = { inspectMemory = false }, memory = true)
     val completedInputs = remember(messages) { messages.filter { it.role == "assistant" && it.complete }
@@ -487,6 +489,7 @@ internal fun Chat(
                     onContinue = { send(DEFAULT_CONTINUATION_WORDS) },
                     onCustomize = { focus.clearFocus(); customContinuation = true },
                     onRoles = { focus.clearFocus(); editRoles = true },
+                    onStory = { focus.clearFocus(); showStoryLibrary = true },
                 )
                 if(!compact) Spacer(Modifier.weight(1f))
                 AiToolButton(R.drawable.ic_plot_quote,"参考概要",canUseActions,onClick={focus.clearFocus();showUsedPlot=true},

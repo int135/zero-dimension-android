@@ -43,9 +43,12 @@ internal fun CreativeSettingsDialog(
     thread: String?,
     onDismiss: () -> Unit,
     memory: Boolean = false,
+    embedded: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val settingsScroll = rememberLazyListState()
+    var generating by remember(repository) { mutableStateOf(false) }
+    var notice by remember(repository) { mutableStateOf<String?>(null) }
     var characters by remember(repository) { mutableStateOf<List<CreativeCharacter>?>(null) }
     var state by remember(repository, thread) { mutableStateOf<StateBaseline?>(null) }
     var stateOwner by remember(repository, thread) { mutableStateOf<StateOwner?>(null) }
@@ -69,6 +72,16 @@ internal fun CreativeSettingsDialog(
             if (failure is CancellationException) throw failure
             error = "暂时无法读取创作设定"
         }
+    }
+
+    if (generating) {
+        CastGeneratorDialog(repository, onClose = { generating = false }, onImported = { count ->
+            generating = false
+            notice = "已载入 $count 个角色"
+            refresh++
+            scope.launch { settingsScroll.scrollToItem(0) }
+        })
+        if (!embedded) return
     }
 
     val summary = storyTarget
@@ -221,11 +234,9 @@ internal fun CreativeSettingsDialog(
         return
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!working) onDismiss() },
-        title = { Text(if (memory) "当前会话记忆" else "角色设定") },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 445.dp), state = settingsScroll, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 侧栏显示整页列表，聊天入口沿用弹窗，共用角色编辑和批量生成。
+    val content: @Composable () -> Unit = {
+            LazyColumn(if (embedded) Modifier.fillMaxWidth() else Modifier.heightIn(max = 445.dp), state = settingsScroll, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 error?.let { message -> item {
                     Text(message, color = MaterialTheme.colorScheme.error)
                     TextButton(enabled = !working, onClick = { error = null; refresh++ }) { Text("重试") }
@@ -256,13 +267,18 @@ internal fun CreativeSettingsDialog(
                 } else {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("角色设定", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        androidx.compose.material3.FilledTonalButton(
+                            enabled = characters != null && !working, onClick = { notice = null; generating = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                        ) { Text("AI 批量生成") }
+                        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
                         TextButton(enabled = characters != null && !working, onClick = {
                             editing = CreativeCharacter("", "", "")
                             error = null
                         }) { Text("新增角色") }
                     }
                 }
+                notice?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
                 val entries = characters
                 if (entries == null && error == null) item { Text("正在读取角色设定…") }
                 if (entries?.isEmpty() == true) item {
@@ -283,7 +299,11 @@ internal fun CreativeSettingsDialog(
                 }
                 }
             }
-        },
+    }
+    if (embedded) content() else AlertDialog(
+        onDismissRequest = { if (!working) onDismiss() },
+        title = { Text(if (memory) "当前会话记忆" else "角色设定") },
+        text = content,
         confirmButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("关闭") } },
     )
 }
@@ -303,7 +323,7 @@ private fun SettingSummary(title: String, description: String) {
 }
 
 @Composable
-private fun CreativeCharacterEditor(
+internal fun CreativeCharacterEditor(
     character: CreativeCharacter,
     onChange: (CreativeCharacter) -> Unit,
     working: Boolean,
@@ -311,13 +331,14 @@ private fun CreativeCharacterEditor(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onSave: (String, String) -> Unit,
+    preview: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = { if (!working) onCancel() },
         // 窄屏弹出键盘时收缩可滚动内容，让底部操作留在键盘上方。
         modifier = Modifier.systemBarsPadding().imePadding(),
         properties = DialogProperties(decorFitsSystemWindows = false),
-        title = { Text(if (character.id.isEmpty()) "新增角色" else "编辑角色") },
+        title = { Text(if (preview) "编辑预览" else if (character.id.isEmpty()) "新增角色" else "编辑角色") },
         text = {
             LazyColumn(Modifier.heightIn(max = 335.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {

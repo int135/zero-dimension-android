@@ -135,7 +135,11 @@ class WorldScreenTest {
             assertEquals(tools.left, positions.first().left, 1f)
             positions.zipWithNext().forEach { (left, right) -> assertEquals(left.right, right.left, 1f) }
             positions.forEach { assertEquals(size, it.width, 1f) }
-            assertTrue(tools.bottom <= compose.onNodeWithTag("world.draft").fetchSemanticsNode().boundsInRoot.top)
+            // 键盘动画会整体移动工具栏和输入框，每次比较都重新读取二者的位置。
+            compose.waitUntil(5000) {
+                compose.onNodeWithTag("world.composer-tools").fetchSemanticsNode().boundsInRoot.bottom <=
+                    compose.onNodeWithTag("world.draft").fetchSemanticsNode().boundsInRoot.top
+            }
         }
         compose.onNodeWithTag("world.split").performClick()
         compose.onNodeWithTag("world.scene-draft").performTextReplacement("故事里的门缓缓打开")

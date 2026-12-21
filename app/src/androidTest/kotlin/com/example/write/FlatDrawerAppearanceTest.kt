@@ -116,7 +116,7 @@ class FlatDrawerAppearanceTest {
         compose.onNodeWithText("零次元").assertIsDisplayed()
         compose.onNodeWithText("让灵感长成一个世界").assertIsDisplayed()
         compose.onNodeWithText("保持好奇，一起生长。").assertDoesNotExist()
-        compose.onNodeWithText("创作设定").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("角色").performScrollTo().assertIsDisplayed()
         assertEquals(before, listOf(rect("write-drawer-brand"), rect("write-drawer-footer-rule"), rect("write-drawer-tools")))
         compose.onNodeWithContentDescription("设置").assertIsDisplayed()
     }

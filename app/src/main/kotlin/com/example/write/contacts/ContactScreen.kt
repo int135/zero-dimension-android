@@ -62,6 +62,10 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
     val copies = directory(port, refresh) { port.copies() }
     val copy = (copies as? Directory.Found)?.rows?.firstOrNull { it.selected }
     val copyId = copy?.id
+    var showStory by remember(copyId) { mutableStateOf(false) }
+    if (showStory && copyId != null) {
+        com.example.ourworld.feature.ai.CopyStoryLibrary(copyId) { showStory = false }
+    }
     val roles = copy?.let { directory(it.id, refresh) { port.roles(it.id) } }
     val role = (roles as? Directory.Found)?.rows?.firstOrNull { peerCopy == copyId && it.id == roleId }
     val focus = LocalFocusManager.current
@@ -78,6 +82,20 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
     }
     val nav = LocalCreativeNav.current
     val colors = MaterialTheme.colorScheme
+    val tools: @Composable () -> Unit = {
+        if (copy != null) Box {
+            var expanded by remember(copyId, roleId) { mutableStateOf(false) }
+            IconButton(onClick = { focus.clearFocus(); expanded = true }, modifier = Modifier.testTag("contacts.more")) {
+                Icon(painterResource(R.drawable.ic_world_more), "更多角色聊天工具")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                com.example.ourworld.feature.ai.CreativeMenuItem("剧情概要", R.drawable.ic_plot_summary, "contacts.story") {
+                    expanded = false
+                    showStory = true
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxSize().imePadding().then(if (picking) Modifier.keepContentDrag() else Modifier).testTag("contacts.screen")) {
         AiLayout(if (picking) Modifier.semantics { hideFromAccessibility() } else Modifier) {
             if (nav != null) CreativeTabs(nav, enabled = !picking) {
@@ -95,6 +113,7 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
                         }
                         Text(role.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        tools()
                     }
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
                     PrivateMessages(state, role.name, Modifier.weight(1f))
@@ -108,6 +127,7 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
                     Text("角色聊天", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     copy?.let { Text(it.name, Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    tools()
                 }
                 when {
                     copies == Directory.Loading || roles == Directory.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())

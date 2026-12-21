@@ -1,12 +1,6 @@
 package com.example.write
 
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -33,33 +27,35 @@ class CreativeConfigurationTest {
         val copy = runBlocking { store.createChapterCopy(label) }
         try {
             ActivityScenario.launch(MainActivity::class.java).use {
-                compose.onNodeWithContentDescription("打开菜单").performClick()
-                compose.onNode(hasText("创作设定") and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
-                compose.waitUntil(timeoutMillis = 3_000) {
-                    compose.onAllNodes(hasTestTag("creative.settings.sections")).fetchSemanticsNodes().isNotEmpty()
+                fun openPage(name: String) {
+                    compose.onNodeWithContentDescription("打开菜单").performClick()
+                    compose.onNode(hasText(name) and hasAnyAncestor(hasTestTag("write-drawer"))).performScrollTo().performClick()
                 }
-                compose.onNodeWithTag("creative.settings.copies").assertDoesNotExist()
-                for (name in listOf("角色设定", "剧情概要", "世界观与文风")) {
-                    compose.onNodeWithText(name).assertIsDisplayed()
+                fun waitTag(tag: String): SemanticsNodeInteraction {
+                    compose.waitUntil(7000) { compose.onNodeWithTag(tag).isDisplayed() }
+                    return compose.onNodeWithTag(tag)
                 }
-                compose.onNodeWithTag("creative.settings.pick-copy").performClick()
-                compose.waitUntil(timeoutMillis = 3_000) {
-                    compose.onAllNodes(hasTestTag("creative.settings.copies")).fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithTag("creative.settings.copies").assertIsDisplayed()
+                openPage("角色")
+                waitTag("creative.settings.pick-copy").performClick()
+                waitTag("creative.settings.copies")
                 compose.onNodeWithText(label).performClick()
-                compose.onNodeWithTag("creative.settings.sections").assertIsDisplayed()
-                for (name in listOf("角色设定", "剧情概要", "世界观与文风")) {
-                    compose.onNodeWithText(name).assertIsDisplayed()
-                }
-                compose.onNodeWithText("角色设定").performClick()
-                compose.waitUntil(timeoutMillis = 3_000) {
-                    compose.onAllNodes(hasText("新增角色")).fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithText("新增角色").assertIsDisplayed()
-                compose.onNodeWithText("记忆引用").assertDoesNotExist()
-                compose.onNodeWithText("关闭").performClick()
-                compose.onNodeWithText("角色记忆").assertDoesNotExist()
+                compose.waitUntil(7000) { compose.onNodeWithText("新增角色").isDisplayed() }
+                compose.onNodeWithText("AI 批量生成").performClick()
+                waitTag("cast.generate").assertIsDisplayed()
+                compose.onNodeWithText("载入副本 · $label").assertIsDisplayed()
+                compose.onNodeWithContentDescription("关闭批量生成").performClick()
+                openPage("世界")
+                waitTag("creative.world").performTextReplacement("虚构世界测试")
+                openPage("文风")
+                waitTag("creative.style").performTextReplacement("句子简短")
+                waitTag("creative.settings.save").performClick()
+                compose.waitUntil(5000) { compose.onNodeWithText("已保存，下次创作时生效").isDisplayed() }
+                openPage("世界")
+                waitTag("creative.world").assertTextContains("虚构世界测试")
+                val config = runBlocking { store.writingSettings(copy) }
+                assertEquals("虚构世界测试", config.world)
+                assertEquals("句子简短", config.style)
+                compose.onNodeWithText("自动更新剧情概要").assertDoesNotExist()
                 assertEquals(copy, runBlocking { store.selected() })
             }
         } finally {

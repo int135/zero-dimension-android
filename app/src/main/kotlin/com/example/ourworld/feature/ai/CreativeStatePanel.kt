@@ -71,7 +71,7 @@ internal fun CreativeStatePanel(
                 item {
                     Text(
                         if (state.owners.none { it.scope == StateScope.Role }) {
-                            "在「创作设定」里新增角色，AI 才能跟踪该角色。"
+                            "在「设定 → 角色」里新增角色，AI 才能跟踪该角色。"
                         } else "点击角色可校正状态。这里显示当前章节的记录，不包含后续剧情。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

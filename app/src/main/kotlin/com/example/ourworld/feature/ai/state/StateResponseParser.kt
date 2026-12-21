@@ -227,9 +227,10 @@ internal fun parseRecoveredState(raw: String, evidenceById: Map<Int, String>): R
 
 private fun JsonReader.readChanges(evidenceById: Map<Int, String>? = null): List<StateChange> {
     beginArray()
+    var count = 0
     val entries = buildList {
         while (hasNext()) {
-            require(size < 32)
+            require(++count <= 32)
             beginObject()
             val keys = mutableSetOf<String>()
             var target: String? = null
@@ -260,15 +261,22 @@ private fun JsonReader.readChanges(evidenceById: Map<Int, String>? = null): List
             }
             endObject()
             val indexed = "evidenceId" in keys
-            require(op in setOf("set", "add", "replace", "remove") && statePath(path) != null &&
+            // 完整读取单项后区分字段缺失和 JSON 结构损坏。后者仍然拒绝整包。
+            if (op == "append" && path == "/饮食记录") op = "add"
+            val valid = op in setOf("set", "add", "replace", "remove") && statePath(path) != null &&
                 (indexed || evidence.isNotBlank()) &&
-                if (op == "remove") value == null && (evidenceById != null || "value" !in keys) else value != null)
+                if (op == "remove") value == null && (evidenceById != null || "value" !in keys) else value != null
+            if (!valid) {
+                require(evidenceById == null)
+                continue
+            }
             // 索引只解析为应用本轮发出的原文。不存在的索引交给引擎判为缺少依据。
             val cited = if (indexed) evidenceId?.let { evidenceById?.get(it) }.orEmpty() else evidence
             add(StateChange(target, op, path, value, cited))
         }
     }
     endArray()
+    require(count == 0 || entries.isNotEmpty())
     return entries
 }
 

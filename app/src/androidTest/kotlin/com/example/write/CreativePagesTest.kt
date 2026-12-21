@@ -50,6 +50,7 @@ class CreativePagesTest {
             val more = compose.onNode(hasTestTag("creative.more") and hasAnyAncestor(hasTestTag("creative.composer-tools")))
             more.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5000) { node("creative.continue").isDisplayed() && node("creative.roles").isDisplayed() }
+            node("creative.story").assertIsDisplayed().assertTextEquals("剧情概要")
             node("creative.continue").assertIsDisplayed().assertTextEquals("快捷续写")
             node("creative.roles").assertIsDisplayed().assertTextEquals("角色设定").performClick()
             compose.waitUntil(5000) { compose.onAllNodes(hasText("新增角色")).fetchSemanticsNodes().isNotEmpty() }
@@ -70,9 +71,9 @@ class CreativePagesTest {
             compose.onNodeWithText("关闭").performClick()
             compose.onNodeWithContentDescription("创作设定").assertDoesNotExist()
             compose.onNodeWithContentDescription("打开菜单").performClick()
-            compose.onNode(hasText("创作设定") and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
-            compose.waitUntil(5000) { compose.onAllNodes(hasTestTag("creative.settings.sections")).fetchSemanticsNodes().isNotEmpty() }
-            node("creative.settings.sections").assertIsDisplayed()
+            compose.onNode(hasText("角色") and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
+            compose.waitUntil(5000) { compose.onAllNodes(hasTestTag("creative.settings.screen")).fetchSemanticsNodes().isNotEmpty() }
+            node("creative.settings.screen").assertIsDisplayed()
             node("creative.settings.pick-copy").assertIsDisplayed()
             node("creative.tabs").assertDoesNotExist()
             pressBack()

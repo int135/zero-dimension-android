@@ -54,6 +54,7 @@ internal fun CreativeMoreMenu(
     onContinue: () -> Unit,
     onCustomize: () -> Unit,
     onRoles: () -> Unit,
+    onStory: () -> Unit,
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     fun select(action: () -> Unit) {
@@ -67,14 +68,15 @@ internal fun CreativeMoreMenu(
             CreativeMenuItem("一句话写作", R.drawable.ic_ai_one_line, "creative.one-line") { select(onOneLine) }
             CreativeMenuItem("快捷续写", R.drawable.ic_ai_continue, "creative.continue",
                 enabled = canContinue, onLongClick = { select(onCustomize) }) { select(onContinue) }
-            CreativeMenuItem("角色设定", R.drawable.ic_ai_personality, "creative.roles") { select(onRoles) }
+            CreativeMenuItem("角色设定", R.drawable.ic_setting_role, "creative.roles") { select(onRoles) }
+            CreativeMenuItem("剧情概要", R.drawable.ic_plot_summary, "creative.story") { select(onStory) }
         }
     }
 }
 
 // 整行响应轻点和长按，保留原先的长按设字数操作，避免菜单和内部图标抢点击。
 @Composable
-private fun CreativeMenuItem(
+internal fun CreativeMenuItem(
     label: String, icon: Int, tag: String, enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {

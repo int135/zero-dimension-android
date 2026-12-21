@@ -36,13 +36,35 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+// 从多人场景或角色聊天进入时，绑定打开菜单时的副本，避免误读其他副本的剧情。
 @Composable
-internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: CoroutineScope, onClose: () -> Unit) {
+internal fun CopyStoryLibrary(copyId: String, scenesFirst: Boolean = false, onClose: () -> Unit) {
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var repository by remember(copyId) { mutableStateOf<CreativeRepository?>(null) }
+    var failed by remember(copyId) { mutableStateOf(false) }
+    LaunchedEffect(copyId) {
+        try {
+            val store = CreativeStore.get(app)
+            val copy = store.copies().first { it.id == copyId }
+            repository = CreativeRepository(store, com.example.ourworld.core.data.LocalModelClient(app), copy)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failed = true }
+    }
+    val ready = repository
+    if (ready != null) CreativeStoryLibraryDialog(ready, scope, initialTab = if (scenesFirst) 2 else 1, onClose = onClose)
+    else AlertDialog(onDismissRequest = onClose, title = { Text("剧情概要") }, text = {
+        if (failed) Text("无法读取此副本") else LinearProgressIndicator(Modifier.fillMaxWidth())
+    }, confirmButton = { TextButton(onClick = onClose) { Text("关闭") } })
+}
+
+@Composable
+internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: CoroutineScope, initialTab: Int = 0, onClose: () -> Unit) {
     val progress by repository.storyGenerating.collectAsState()
     val chapterScroll = rememberLazyListState()
     var chapters by remember(repository) { mutableStateOf<List<StoryChapter>?>(null) }
     var selectedChapter by remember(repository) { mutableStateOf<AiThread?>(null) }
-    var tab by remember(repository) { mutableStateOf(0) }
+    var tab by remember(repository) { mutableStateOf(initialTab) }
     val changed by repository.plotChanges.collectAsState()
     var plot by remember(repository) { mutableStateOf(PlotVersion(0,0,0,"")) }
     var covered by remember(repository) { mutableStateOf(PlotCoverage()) }

@@ -3,8 +3,16 @@ package com.example.ourworld.feature.ai.state
 import com.example.ourworld.feature.ai.mentionedNames
 
 // 只补取明确的已发生动作。角色有歧义、推测、对白、否定或用户自述都不能直接改写角色。
-private val factPattern = Regex("""^(穿着|身穿|身着|穿上了?|换上了?|换成了?|吃了|吃完了?|喝了|喝完了?|正在|开始)([^，。！？；、“”「」：:？?！!]{1,32})$""")
-private val ambiguous = Regex("""(?:说|问|打算|准备|似乎|计划|好像|或者|然后|之后|还没|没有|想要|假装|可能|似的|看起来)""")
+private val factPattern = Regex("""^(穿着|穿了|身穿|身着|穿上了?|换上了?|换好了?|换成了?|吃了|吃过了?|吃完了?|喝了|喝过了?|喝完了?|正在|正忙着|忙着|开始|继续|在(?=[修画做写看读听整理织擦洗煮折包剪练拍打玩缝搬学种]))([^，,。！？；、“”「」：:？?！!（）()…]{1,32})$""")
+private val portion = Regex("""^(?:一|两|几|半)[口杯碗块片颗瓶份勺](?:的)?\s*(?=.{1,})""")
+private val quantityOnly = Regex("""^(?:一|两|几|半)[口杯碗块片颗瓶份勺]$""")
+private val responseInstruction = Regex("""^(?:请|让|只|用|仅|简短|简短地|一句话|一句|简洁|简单|地|直接|简要){0,6}(?:回应|回复|回答|说话|说一句)(?:一句话|一句)?[。！!]*$""")
+private val actionPrefix = Regex("""^(?:然后|接着|随后|现在|此时|此刻|已经|刚刚|刚才|刚|又|还|也)(?:已经|刚刚|刚才|刚|又|还|也)?\s*""")
+private val taskStart = Regex("""^(?:开始|正在|正忙着|忙着|继续)(.{1,32})$""")
+private val vagueTask = Regex("""(?:进行|继续)(?:维修|工作|操作|处理|忙碌)$""")
+private val anotherSubject = Regex("[我你您]|[他她]们|别人|对方|有人|另一|旁人")
+private val narrativeSubject = Regex("""^(?:(?:紧接着|随后|接着|然后|这时|此时|同时|吃完后|喝完后|片刻后|不久后)[，,]?)?[他她](?!们|的)""")
+private val ambiguous = Regex("""(?:说|问|打算|准备|似乎|计划|好像|或者|然后|之后|还没|没有|想要|假装|可能|似的|看起来|也许|如果|假如|假设|明天|将要|即将|什么|怎么|哪件|啥|吗$|没$)""")
 
 // 角色一瞥、点头或侧耳属于当前动作中的反应，不代表放弃正在进行的事。
 private val reaction = Regex("""抬头|低头|转头|侧耳|望向|看向|看了.*眼|倾听|点头|摇头|微笑|眨眼|回应|回答|说话|手一抖""")
@@ -18,35 +26,55 @@ internal fun StateBaseline.explicitFacts(
     val fields = schema.forScope(StateScope.Role).filterNot { it.locked }
     if (actors.isEmpty()) return emptyList()
     val facts = mutableListOf<StateChange>()
-    for (line in stateEvidenceFragments(source)) {
-        if (!isConfirmedStateFragment(line) || ambiguous.containsMatchIn(line) ||
-            line.any { it in "“”「」『』\"" }) continue
-        var actor = actors.singleOrNull { it.id == knownSpeaker }
-        for (part in line.trimEnd('。', '！', '；', '.', '!').split('，', ',')) {
-            val clause = part.trim().trim('（', '）', '(', ')')
+    val lines = stateEvidenceFragments(source)
+    // 小说正文常在点名后改用“他/她”。仅在全文只提到一个已知角色时补取明确的新任务。
+    val onlyName = if (fromReply && knownSpeaker == null) mentionedNames(source, actors.map { it.name }).singleOrNull() else null
+    val protagonist = actors.singleOrNull { it.name == onlyName }
+    var introduced = false
+    for (line in lines) {
+        if (!isConfirmedStateFragment(line)) continue
+        val speaker = actors.singleOrNull { it.id == knownSpeaker }
+        var actor = speaker
+        val followTask = introduced && protagonist != null && narrativeSubject.containsMatchIn(line) &&
+            !anotherSubject.containsMatchIn(line)
+        if (protagonist != null && protagonist.name in line) introduced = true
+        // 多人回复经常是“（喝了一口牛奶）……（开始折纸）”，括号之间不能拼成同一字段。
+        for (part in line.trimEnd('。', '！', '；', '.', '!').split('，', ',', '（', '）', '(', ')', '…')) {
+            val clause = part.trim()
+            if (clause.isBlank()) continue
+            if (speaker != null && clause.startsWith("我")) actor = speaker
             val named = actors.filter { clause.startsWith(it.name) }.maxByOrNull { it.name.length }
             if (named != null) actor = named
-            val who = actor ?: continue
+            if (named?.name == clause) continue
+            val task = if (followTask && actor == null) clause.removePrefix("他").removePrefix("她")
+                .takeIf { taskStart.matches(it) && !vagueTask.containsMatchIn(it) } else null
+            val who = actor ?: protagonist?.takeIf { task != null } ?: continue
             val action = when {
+                task != null -> task
                 named != null -> clause.removePrefix(who.name).trimStart()
                 knownSpeaker == who.id -> clause.removePrefix("我")
                 else -> clause
             }
-            val found = factPattern.matchEntire(action)
-            if (found == null) { actor = null; continue }
+            // 逐个分句认领动作。遇到无主语依据的插话，不能把后文自动算给前一个人。
+            val normalized = action.replaceFirst(actionPrefix, "")
+            val found = factPattern.matchEntire(normalized)
+            if (found == null || ambiguous.containsMatchIn(normalized)) { actor = null; continue }
             val verb = found.groupValues[1]
-            val value = found.groupValues[2].trim()
-            if (verb.startsWith("吃") && value.startsWith("亏")) continue
-            if (value.isEmpty() || actors.any { it.name in value }) continue
+            val raw = found.groupValues[2].trim()
+            if (raw.isEmpty() || actors.any { it.name in raw }) continue
             val field = when {
                 verb.startsWith("吃") || verb.startsWith("喝") -> "built-in:meals"
-                verb == "正在" || verb == "开始" -> "built-in:action"
+                verb in setOf("正在", "正忙着", "忙着", "开始", "继续", "在") -> "built-in:action"
                 else -> "built-in:outfit"
             }
-            if (fromReply && field == "built-in:action" && reaction.containsMatchIn(value)) continue
+            if (field == "built-in:meals" && (raw.startsWith("亏") || quantityOnly.matches(raw))) continue
+            val value = if (field == "built-in:meals") raw.replaceFirst(portion, "") else raw
+            if (fromReply && field == "built-in:action" && (reaction.containsMatchIn(value) ||
+                    value in setOf("手里的事", "手头的事", "手里的活", "手头的活", "刚才的事", "原来的事"))) continue
             val path = fields.firstOrNull { it.id == field }?.path ?: continue
-            // 对局部新增衣物不猜测哪些旧衣物被替换。
+            // 作者写明本轮穿着时允许更新；模型复述、局部新增衣物不能覆盖原来的整套穿着。
             if (field == "built-in:outfit" && !verb.startsWith("换") &&
+                (fromReply || verb.startsWith("穿上")) &&
                 org.json.JSONObject(who.snapshot.json).stateValue(path) != null) continue
             facts += StateChange(who.target, "set", path, value, clause)
         }
@@ -54,17 +82,27 @@ internal fun StateBaseline.explicitFacts(
     return facts
 }
 
-// 模型的整组变更仍需通过原校验。明确的场景事实独立校验，坏包不能阻止它们写入。
+// 只接受唯一匹配的原名，兼容模型将“角色:小林”回填为“小林:小林”的情况。
+internal fun StateBaseline.resolveTarget(raw: String?): String? {
+    val roles = owners.filter { it.scope == StateScope.Role }
+    if (raw == null) return roles.singleOrNull()?.target
+    val name = raw.trim().replaceFirst("：", ":")
+    if (owners.any { it.target == name }) return name
+    return roles.singleOrNull { it.name == name || it.name + ":" + it.name == name }?.target
+}
+
+// 优先使用明确的本轮事实，剔除模型复述的旧值。
 internal fun StateBaseline.withFacts(changes: List<StateChange>, facts: List<StateChange>): List<StateChange> {
-    val single = owners.singleOrNull { it.scope == StateScope.Role }?.target
     val keys = facts.mapTo(hashSetOf()) { it.target to it.path }
     val targets = owners.associateBy { it.target }
     return changes.mapNotNull { change ->
-        val target = change.target?.replaceFirst(Regex("^角色："), "角色:") ?: single
+        val target = resolveTarget(change.target) ?: change.target
         val owner = targets[target]
         if ((target to change.path) in keys) return@mapNotNull null
         // 模型可能照抄上一轮状态和旧依据。相同字段原值不需要重新提交。
         if (owner != null) {
+            // 写作指令不是角色的心情、动作或位置。
+            if (responseInstruction.matches(change.evidence.trim())) return@mapNotNull null
             val current = org.json.JSONObject(owner.snapshot.json).stateValue(change.path)
             if (change.op == "set" && change.value is String && current == change.value) return@mapNotNull null
             // 限制模型对已有内置字段的覆盖。作者明确输入的场景动作已由 facts 单独处理。
@@ -78,24 +116,91 @@ internal fun StateBaseline.withFacts(changes: List<StateChange>, facts: List<Sta
     } + facts
 }
 
+private val uncertainAction = Regex("没|不曾|并未|未曾|别人的|别人|据说|记得|曾经|回忆|想起|打算|犹豫|似乎|也许|想要|准备|计划|明天|假装|试图|即将|想吃|想喝|想穿|想换|想去|还要|要去")
+private val consumption = Regex("""吃了|吃下|吃完|喝了|喝下|喝完|饮下|一饮而尽|咬了[一几]?口|抿了[一几]?口|吞下|咽下""")
+private val taskVerb = Regex("""开始|正在|忙着|继续|着手|转而""")
+
+// 模型有时在引文前补了姓名或省略了修饰词。只能改用真正写在本轮正文中的原句，
+// 不能只凭模型声称的依据入库。多人混叙、假设和没有具体动作的片段都不做推断。
+private fun StateBaseline.narratedEvidence(reply: String): (StateChange) -> StateChange {
+    val roles = owners.filter { it.scope == StateScope.Role }
+    val name = mentionedNames(reply, roles.map { it.name }).singleOrNull()
+    val owner = roles.singleOrNull { it.name == name } ?: return { it }
+    var introduced = false
+    val statements = stateEvidenceFragments(reply).filter { line ->
+        val named = line.startsWith(owner.name)
+        val follows = introduced && narrativeSubject.containsMatchIn(line)
+        if (named) introduced = true
+        (named || follows) && line.length <= 180 && isConfirmedStateFragment(line) &&
+            !anotherSubject.containsMatchIn(line) && !uncertainAction.containsMatchIn(line)
+    }
+    return repair@{ change ->
+        if (change.target != owner.target || change.op !in setOf("set", "add") || change.evidence.isBlank())
+            return@repair change
+        val value = when (val raw = change.value) {
+            is String -> raw
+            is org.json.JSONArray -> if (raw.length() == 1) raw.optString(0) else ""
+            else -> ""
+        }
+        if (value.length !in 2..32) return@repair change
+        val quote = statements.lastOrNull { line ->
+            val text = line.replace("的", "")
+            when (change.path) {
+                "/穿着" -> {
+                    // “脱下旧衣，换上新衣”以最后一次穿脱为准，不能把脱掉的衣物当成现状。
+                    val verb = outfitChange.findAll(text).lastOrNull()
+                    verb != null && verb.value in setOf("换上", "穿上", "换成", "披上", "戴上") &&
+                        value.replace("的", "") in text.substring(verb.range.last + 1).takeWhile { it !in "，,。" }
+                }
+                "/饮食记录" -> consumption.findAll(line).any { verb ->
+                    val after = line.substring(verb.range.last + 1).takeWhile { it !in "，,。" }
+                    val before = line.substring(0, verb.range.first)
+                    value in after || (after.trimEnd('。','！','!').isEmpty() &&
+                        before.substringAfterLast(value, before).length <= 8 && value in before &&
+                        before.substringAfterLast(value).none { it in "放丢扔递给" })
+                }
+                "/正在做的事" -> {
+                    val task = taskVerb.find(text)?.let { text.substring(it.range.last + 1) } ?: return@lastOrNull false
+                    // “修收音机”也可写成“拿起收音机，开始维修”，动作和对象必须同时出现。
+                    value in task || (value.length >= 3 && value.first() in "修画做写读洗擦折剪缝煮" &&
+                        value.drop(1) in text.substringBefore(task) && value.first() in task.takeWhile { it !in "，,。" })
+                }
+                else -> false
+            }
+        }
+        if (quote == null) change else change.copy(evidence = quote)
+    }
+}
+
 internal fun StateBaseline.turnCommit(
     changes: List<StateChange>?, facts: List<StateChange>, reply: String, scene: String,
     problem: String? = null,
 ): StateCommit {
-    if (changes != null) {
-        val combined = prepareStateCommit(this, withFacts(changes, facts), reply, scene)
-        if (combined.problem == null || facts.isEmpty()) return combined
-    } else if (facts.isEmpty()) {
+    if (changes == null && facts.isEmpty())
         return StateCommit(schema, problem = problem ?: "模型没有返回状态变更数组")
-    }
-    // 例如饮食列表已满，也不应阻止同一轮换装和其他角色的动作更新。
-    val local = prepareStateCommit(this, facts, reply, scene)
-    if (local.problem == null) return local
+    val evidence = StateEvidence(reply, scene)
+    val operations = withFacts(changes.orEmpty(), facts)
+    val combined = prepareStateCommit(this, operations, evidence)
+    if (combined.problem == null) return combined
+
+    // 按角色与字段隔离失败，列表的索引操作必须一起通过。只挽救独立的内置状态，
+    // 自定义框架仍按原协议整批审核。最后统一校验、写入，复用本轮的证据索引。
     val accepted = mutableListOf<StateChange>()
-    for (fact in facts.take(64)) {
-        if (prepareStateCommit(this, accepted + fact, reply, scene).problem == null) accepted += fact
+    if (schema == StateSchema.characterDefaults()) {
+        val repair by lazy { narratedEvidence(reply) }
+        val verified = operations.map { change ->
+            if (evidence.contains(change.evidence)) change else repair(change)
+        }
+        val groups = verified.groupBy { it.target to it.path.substringBeforeLast('/', "").ifEmpty { it.path } }
+        for (group in groups.values) {
+            if (prepareStateCommit(this, group, evidence).problem == null) accepted += group
+        }
     }
-    return if (accepted.isEmpty()) local else prepareStateCommit(this, accepted, reply, scene)
+    // 饮食列表到达上限时，仍保留能放下的明确事实，不能让它拖累其他更新。
+    for (fact in facts.take(64)) {
+        if (fact !in accepted && prepareStateCommit(this, accepted + fact, evidence).problem == null) accepted += fact
+    }
+    return if (accepted.isEmpty()) combined else prepareStateCommit(this, accepted, evidence)
 }
 
 // 普通对白没有状态数组时，只有出现可能改变状态的线索才需要提醒用户核对。
@@ -138,7 +243,7 @@ internal fun StateBaseline.roleAnswer(dialogue: String, scene: String, eligible:
         if (json == "{}") appendLine("$name 的档案为空，所问的事实都未知。只说不知道，不要编造，也不要断言没吃、没穿或没做。")
         else {
             appendLine("以下是$name 此刻已确认的事实：$json")
-            appendLine("对照玩家问题逐项说出记录中的具体内容，不能省略已有记录，只有未记录的部分才说不知道。")
+            appendLine("逐项说出已有记录。缺失项说不知道，不能把核对记录或回答问题当成剧情动作。")
         }
     })
 }

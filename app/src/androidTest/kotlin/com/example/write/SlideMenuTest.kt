@@ -1,5 +1,7 @@
 package com.example.write
 
+import androidx.compose.ui.test.performScrollTo
+
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.click
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -67,14 +70,17 @@ class SlideMenuTest {
             menuItem("多人场景").assertIsDisplayed()
             menuItem("小说章节").assertDoesNotExist()
             menuItem("角色聊天").assertIsDisplayed()
-            menuItem("创作设定").assertIsDisplayed()
+            menuItem("角色").assertIsDisplayed()
+            menuItem("世界").performScrollTo().assertIsDisplayed()
+            menuItem("文风").performScrollTo().assertIsDisplayed()
+            group.performScrollTo()
             menuItem("翻译").assertDoesNotExist()
             group.performClick()
             menuItem("书架").assertDoesNotExist()
             menuItem("游戏").assertDoesNotExist()
             menuItem("AI 创作").assertIsDisplayed()
             menuItem("多人场景").assertIsDisplayed()
-            menuItem("创作设定").assertIsDisplayed()
+            menuItem("角色").assertIsDisplayed()
             val drawer = compose.onNodeWithTag("write-drawer").fetchSemanticsNode().boundsInRoot
             val settings = compose.onNodeWithContentDescription("设置").fetchSemanticsNode().boundsInRoot
             val theme = compose.onNode(hasAnyAncestor(hasTestTag("write-drawer-tools")) and
@@ -171,7 +177,10 @@ class SlideMenuTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use {
                 compose.onNodeWithContentDescription("作品").performClick()
-                compose.onNodeWithTag("library.book." + book).performClick()
+                // 书架从数据库异步加载，等测试书出现后再点击。
+                val tag = "library.book." + book
+                compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+                compose.onNodeWithTag(tag).performClick()
                 // A book with a chapter opens directly in the reader.
                 compose.onNodeWithTag("reader.screen").assertIsDisplayed()
                 openDrawer()

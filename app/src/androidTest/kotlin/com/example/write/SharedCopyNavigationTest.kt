@@ -26,7 +26,7 @@ class SharedCopyNavigationTest {
     private fun tap(t: String) = waitNode(hasText(t)).performClick()
     private fun drawer(t: String) {
         waitNode(hasContentDescription("打开菜单") and isEnabled()).performClick()
-        waitNode(hasText(t) and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
+        waitNode(hasText(t) and hasAnyAncestor(hasTestTag("write-drawer"))).performScrollTo().performClick()
     }
     @Test fun deletingChosenCopyYieldsOneDurableFallbackButReadingPinnedWorkDoesNotSelect() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -67,10 +67,14 @@ class SharedCopyNavigationTest {
                 tag("creative.pick-copy").performClick(); tap(na)
                 waitNode(hasContentDescription("选择或编辑副本：" + na))
                 tag("creative.tab.CONTACTS").performClick()
+                tag("contacts.more").performClick(); tag("contacts.story").performClick()
+                waitNode(hasText("自动更新剧情概要")); tap("返回")
                 tag("contacts.role." + ra).performClick()
                 waitNode(hasTestTag("contacts.input") and isEnabled()).performTextInput("庭院里的草稿")
                 tag("creative.tab.WORLD").performClick()
                 waitNode(hasContentDescription("选择副本：" + na))
+                tag("world.more").performClick(); tag("world.story").performClick()
+                waitNode(hasText("自动更新剧情概要")); tap("返回")
                 tag("world.pick-copy").performClick(); tap(nb)
                 waitNode(hasContentDescription("选择副本：" + nb))
                 tag("creative.tab.CONTACTS").performClick(); tag("contacts.role." + rb).performClick()
@@ -78,11 +82,13 @@ class SharedCopyNavigationTest {
                 compose.onNodeWithText("庭院里的草稿").assertDoesNotExist()
                 tag("contacts.change-copy").performClick(); tag("contacts.copy." + a).performClick()
                 tag("contacts.role." + ra).performClick(); waitNode(hasText("庭院里的草稿"))
-                drawer("创作设定")
+                drawer("角色")
                 waitNode(hasContentDescription("选择副本：" + na))
                 tag("creative.settings.pick-copy").performClick(); tap(nb)
                 waitNode(hasContentDescription("选择副本：" + nb))
                 drawer("AI 创作"); waitNode(hasContentDescription("选择或编辑副本：" + nb))
+                tag("creative.more").performClick(); tag("creative.story").performClick()
+                waitNode(hasText("自动更新剧情概要")); tap("返回")
                 waitNode(hasTestTag("creative.role-memory") and isEnabled()).assertIsNotSelected().performClick()
                 waitNode(hasTestTag("creative.role-memory") and isSelected() and isEnabled())
                 activity.recreate()

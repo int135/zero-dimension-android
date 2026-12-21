@@ -1,8 +1,10 @@
 package com.example.write
 
 /** Only opaque row IDs are retained in the Android saved-state bundle, never manuscripts. */
-internal enum class Page { SHELF, EDIT, READ, CONTACTS, STUDIO, WORLD, NOVEL, CREATIVE_CONFIG, SETTINGS, TRANSFER }
+internal enum class Page { SHELF, EDIT, READ, CONTACTS, STUDIO, WORLD, NOVEL, CREATIVE_CONFIG, WORLD_CONFIG, STYLE_CONFIG, SETTINGS, TRANSFER }
 
+// 旧任务栈中的 CREATIVE_CONFIG 直接回到角色页，保留原有返回路径。
+internal val configPages = listOf(Page.CREATIVE_CONFIG, Page.WORLD_CONFIG, Page.STYLE_CONFIG)
 internal val creativePages = listOf(Page.CONTACTS, Page.STUDIO, Page.WORLD)
 
 internal data class Route(val page: Page, val book: Long = 0L, val chapter: Long? = null) {

@@ -11,6 +11,76 @@ import org.junit.Test
 class RoleMemoryCycleTest {
     private val store = CreativeStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
 
+    // 复现正常回复后仍显示上轮穿着和任务：计划、对白、坏字段不能吞掉其他事实。
+    @Test fun mixedSentencesUpdateOnlyConfirmedActions() {
+        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+            StateOwner("a","小林",StateScope.Role,StateSnapshot("""{"穿着":"蓝色风衣","正在做的事":"画地图"}""")),
+            StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
+        val scene = "小林换上红色夹克，然后喝了热牛奶，开始折纸。小雨换上白色衬衫，准备吃蛋糕。"
+        val next = frame.turnCommit(null,frame.explicitFacts(scene),"好的。",scene).writes.associate { it.owner.name to it.next }
+        for (term in listOf("红色夹克","热牛奶","折纸")) assertTrue(term in next.getValue("小林"))
+        assertEquals("""{"穿着":"白色衬衫"}""",next["小雨"])
+        val words = "小林换上黑色大衣，笑着说：“小雨吃了桃酥。小雨换上红裙了吗？”"
+        val saved = frame.turnCommit(emptyList(),frame.explicitFacts(words),"",words).writes.single()
+        assertTrue("黑色大衣" in saved.next && "画地图" in saved.next)
+        val now = "小林现在穿着绿色卫衣，刚吃过三明治，正忙着包礼物。"
+        val question = requireNotNull(frame.stateInquiry("小林，你穿了什么？",now))
+        for (term in listOf("绿色卫衣","三明治","包礼物")) assertTrue(term in question)
+        assertTrue(frame.explicitFacts("假如小雨出门，小林换上白衣。小雨打算去商店，然后喝了豆浆。").isEmpty())
+    }
+
+    @Test fun separateParenthesizedActionsAndDoNotStoreInstructions() {
+        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+            StateOwner("a","小林",StateScope.Role,StateSnapshot())))
+        val scene = "小林喝了热牛奶。简短回应。"
+        val reply = "（换上红色夹克，喝了一口热牛奶）……（开始折纸）"
+        val facts = frame.explicitFacts(scene) + frame.explicitFacts(reply,"a",fromReply=true)
+        val noise = StateChange("角色:小林","set","/情绪","简短回应","简短回应")
+        val saved = frame.turnCommit(listOf(noise),facts,reply,scene).writes.single()
+        val state = org.json.JSONObject(saved.next)
+        assertEquals("红色夹克",state.getString("穿着"))
+        assertEquals("折纸",state.getString("正在做的事"))
+        assertEquals("""["热牛奶"]""",state.getJSONArray("饮食记录").toString())
+        assertFalse(state.has("情绪"))
+    }
+
+    @Test fun paraphrasedQuotesNeedRealActionsAndAnUnambiguousOwner() {
+        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+            StateOwner("a","小林",StateScope.Role,StateSnapshot()),
+            StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
+        val reply = "小林走到柜前，换上了那件明黄色的雨衣。他拿起糯米糕，轻轻咬了一口。吃完后，他拿起收音机，开始仔细地进行维修。"
+        val changes = listOf(
+            StateChange("角色:小林","set","/穿着","黄色雨衣","小林换上了黄色雨衣"),
+            StateChange("角色:小林","set","/饮食记录","糯米糕","小林吃了一块糯米糕"),
+            StateChange("角色:小林","set","/正在做的事","修收音机","小林开始修收音机"))
+        val saved = frame.turnCommit(changes,frame.explicitFacts(reply,fromReply=true),reply,"").writes.single()
+        for (term in listOf("黄色雨衣","糯米糕","修收音机")) assertTrue(saved.next,term in saved.next)
+        val changed = "小林脱下身上的黄色雨衣，换上了一件白色的大衣。"
+        val white = changes.first().copy(value="白色大衣",evidence="小林换上了白色大衣")
+        assertTrue("白色大衣" in frame.turnCommit(listOf(white),emptyList(),changed,"").writes.single().next)
+        for (unsafe in listOf(changed,"小林放下糯米糕，吃了一口面条。","小林准备换上黄色雨衣。","小林拿着糯米糕。","小林看见小雨换上黄色雨衣。","小雨换上了黄色雨衣。")) {
+            assertTrue(frame.turnCommit(changes,emptyList(),unsafe,"").writes.isEmpty())
+        }
+    }
+
+    @Test fun invalidMetadataDoesNotBlockIndependentConfirmedFields() {
+        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+            StateOwner("a","小林",StateScope.Role,StateSnapshot()),
+            StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
+        val body = "小林走到港口。小林喝了热茶。小雨走进车站。"
+        val raw = """[{"target":"小林:小林","path":"/位置","op":"set","value":"港口","evidence":"小林走到港口"},
+            {"target":"小林","path":"/饮食记录","op":"append","value":"热茶","evidence":"小林喝了热茶"},
+            {"target":"角色:小雨","path":"/位置","op":"set","value":"车站","evidence":"小雨走进车站"},
+            {"target":"角色:小雨","path":"/穿着","op":"set","value":"红裙","evidence":"小雨穿着红裙"},
+            {"target":"角色:小林","path":"/情绪","op":"set","value":"开心"}]"""
+        val changes = requireNotNull(parseStateChanges(raw))
+        val saved = frame.turnCommit(changes, emptyList(), body, "").writes.associate { it.owner.name to it.next }
+        assertTrue("港口" in saved.getValue("小林") && "热茶" in saved.getValue("小林"))
+        assertEquals("""{"位置":"车站"}""", saved["小雨"])
+        assertNull(parseStateChanges(raw.dropLast(1)))
+        assertNull(frame.resolveTarget("小林:小雨"))
+    }
+
     @Test fun reactionsKeepOngoingWorkButNewTasksReplaceIt() {
         val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
             StateOwner("lin","小林",StateScope.Role,StateSnapshot("""{"正在做的事":"画纸鸢","穿着":"围裙"}"""))))

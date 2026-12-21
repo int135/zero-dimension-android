@@ -109,8 +109,9 @@ internal fun WriteDrawer(
     onStudio: () -> Unit,
     onWorld: () -> Unit,
     onContacts: () -> Unit,
-    onCreativeConfig: () -> Unit,
+    onCreativeConfig: (Page) -> Unit,
     onSettings: () -> Unit,
+    configPage: Page = Page.CREATIVE_CONFIG,
     darkTheme: Boolean = false,
     onToggleTheme: (Offset?) -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
@@ -177,7 +178,15 @@ internal fun WriteDrawer(
                                 WritingBranch("角色聊天", R.drawable.ic_role_contacts, contactsSelected, last = true) { close(onContacts) }
                             }
                             WritingSection("设定", creativeConfigSelected) {
-                                WritingBranch("创作设定", R.drawable.ic_ai_personality, creativeConfigSelected, last = true) { close(onCreativeConfig) }
+                                WritingBranch("角色", R.drawable.ic_setting_role, creativeConfigSelected && configPage == Page.CREATIVE_CONFIG, last = false) {
+                                    close { onCreativeConfig(Page.CREATIVE_CONFIG) }
+                                }
+                                WritingBranch("世界", R.drawable.ic_setting_world, creativeConfigSelected && configPage == Page.WORLD_CONFIG, last = false) {
+                                    close { onCreativeConfig(Page.WORLD_CONFIG) }
+                                }
+                                WritingBranch("文风", R.drawable.ic_setting_style, creativeConfigSelected && configPage == Page.STYLE_CONFIG, last = true) {
+                                    close { onCreativeConfig(Page.STYLE_CONFIG) }
+                                }
                             }
                         }
                         HorizontalDivider(

@@ -18,9 +18,11 @@ internal data class StateCommit(
 )
 
 // 在内存中校验并构造整批改动。一个非法操作即放弃整批，数据库只接收完整结果。
-internal fun prepareStateCommit(baseline: StateBaseline, operations: List<StateChange>, reply: String, scene: String): StateCommit {
+internal fun prepareStateCommit(baseline: StateBaseline, operations: List<StateChange>, reply: String, scene: String) =
+    prepareStateCommit(baseline, operations, StateEvidence(reply, scene))
+
+internal fun prepareStateCommit(baseline: StateBaseline, operations: List<StateChange>, evidence: StateEvidence): StateCommit {
     val actors = baseline.owners.filter { it.scope == StateScope.Role }
-    val evidence = StateEvidence(reply, scene)
     val targets = baseline.owners.associateBy { it.target }
     val staged = linkedMapOf<StateOwner, JSONObject>()
     for (change in operations) {

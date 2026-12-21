@@ -18,7 +18,7 @@ class CreativeComposerTest {
         compose.setContent {
             WriteTheme {
                 CreativeMoreMenu(true, ready.value, {}, { actions.add("续写") },
-                    { actions.add("字数") }, { actions.add("角色") })
+                    { actions.add("字数") }, { actions.add("角色") }, {})
             }
         }
         val more = compose.onNodeWithTag("creative.more")

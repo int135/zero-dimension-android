@@ -47,7 +47,7 @@ private data class CreativeRollbackInput(val body: String, val split: Boolean?)
 
 // 创作记录与原助手分库，副本是所有会话读写和检索的边界。
 internal class CreativeStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 26,
+    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 27,
 ) {
     private val app = context.applicationContext
     val plotSync by lazy { SharedPlotSync({ writableDatabase }) { batch ->
@@ -71,7 +71,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE copies(
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', writing_style TEXT NOT NULL DEFAULT '',
                 recall INTEGER NOT NULL DEFAULT 1, selected INTEGER NOT NULL DEFAULT 0,
                 editor_thread TEXT, draft TEXT NOT NULL DEFAULT '',
                 next_thread_number INTEGER NOT NULL DEFAULT 0,
@@ -118,7 +118,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1 until newVersion && newVersion in 22..26) { "创作数据库缺少对应迁移" }
+        check(oldVersion in 1 until newVersion && newVersion in 22..27) { "创作数据库缺少对应迁移" }
         if (oldVersion < 2) migrateDirectory(db)
         if (oldVersion < 3) {
             // 保留原普通草稿，已有副本升级时以普通输入打开。
@@ -170,6 +170,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             db.execSQL("ALTER TABLE plot_attempt ADD COLUMN issue TEXT NOT NULL DEFAULT ''")
         if (newVersion >= 25 && oldVersion < 25) createMemoryCycles(db)
         if (newVersion >= 26 && oldVersion < 26) createMemoryBoundary(db)
+        // 旧版共用文本原样留在世界栏，避免按关键词拆分误删用户设定。
+        if (newVersion >= 27 && oldVersion < 27) db.execSQL("ALTER TABLE copies ADD COLUMN writing_style TEXT NOT NULL DEFAULT ''")
     }
 
     // 使用自增消息编号而非时间。撤回、重启或切换会话都不会让旧记录重新进入新周期。
@@ -480,13 +482,40 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         Unit
     }
 
-    suspend fun prompt(copy: String) = read { db ->
-        db.queryList("SELECT prompt FROM copies WHERE id=?", arrayOf(copy)) { getString(0) }.single()
+    suspend fun writingSettings(copy: String) = read { db -> db.settingsForCopy(copy) }
+
+    private fun SQLiteDatabase.settingsForCopy(copy: String) =
+        queryList("SELECT prompt,writing_style FROM copies WHERE id=?", arrayOf(copy)) {
+            WritingSettings(getString(0), getString(1))
+        }.singleOrNull() ?: throw ApiError(404, "副本已删除")
+
+    suspend fun prompt(copy: String) = writingSettings(copy).combined()
+
+    // 独立更新一栏。保留两个页面共享的原请求预算，切换副本不能覆盖另一份设定。
+    suspend fun saveWriting(copy: String, style: Boolean, text: String) = write { db ->
+        db.transaction {
+            val current = settingsForCopy(copy)
+            val next = if (style) current.copy(style = text) else current.copy(world = text)
+            if (estimateCreativeTokens(next.combined()) > 2400)
+                throw ApiError(422, "世界与文风合计过长，请精简后保存")
+            val field = if (style) "writing_style" else "prompt"
+            check(update("copies", values(field to text), "id=?", arrayOf(copy)) == 1)
+        }
     }
 
-    suspend fun savePrompt(copy: String, prompt: String) = write { db ->
-        db.update("copies", values("prompt" to prompt), "id=?", arrayOf(copy))
-        Unit
+    suspend fun savePrompt(copy: String, prompt: String) = saveWriting(copy, false, prompt)
+
+    // 预览不入库。确认后再次核对副本及姓名，整批插入使用同一事务。
+    suspend fun importCast(copy: String, roles: List<CastDraft>) = write { db ->
+        db.transaction {
+            if (activeCreativeCopy()?.id != copy) throw ApiError(409, "选中副本已变化，请返回角色页重新选择")
+            val names = queryList("SELECT name FROM creative_characters WHERE copy_id=?", arrayOf(copy)) { getString(0) }
+            val checked = checkedCast(roles, names)
+            checked.forEach { role ->
+                insertOrThrow("creative_characters", null, values("id" to UUID.randomUUID().toString(),
+                    "copy_id" to copy, "name" to role.name, "profile" to role.profile))
+            }
+        }
     }
 
     suspend fun characters(copy: String) = read { db ->

@@ -55,6 +55,28 @@ internal class CreativeRepository(
     private val storyMemory = CreativeStoryMemory(store, model, copy.id)
 
     val online get() = model.online
+    val copyName get() = copy.name
+    suspend fun writingSettings() = store.writingSettings(copy.id)
+    suspend fun saveWriting(style: Boolean, text: String) = store.saveWriting(copy.id, style, text)
+    suspend fun importCast(roles: List<CastDraft>) = store.importCast(copy.id, roles)
+    suspend fun generateCast(request: CastRequest, onBatch: (List<CastDraft>) -> Unit) {
+        // 仅取本副本明确勾选的资料，不携带私信、原始对话或动态记忆。
+        if (store.plotCopy() != copy.id) throw ApiError(409, "请先在「设定 → 角色」选中此副本")
+        val existing = characters()
+        val source = CastSource(existing, if (request.world) writingSettings().world else "",
+            if (request.story) plotText() else "")
+        generateCastBatches(request, source, online, onBatch) { messages ->
+            val raw = StringBuilder()
+            var reason = ""
+            model.reply(messages, maxOutputTokens = if (online) 3500 else 2048,
+                readTimeoutMillis = 180_000, onFinishReason = { reason = it }).collect { delta ->
+                if (raw.length + delta.length > 32000) throw ApiError(422, "返回内容过长，请缩短角色要求")
+                raw.append(delta)
+            }
+            if (reason != "stop") throw ApiError(422, "生成没有完成，请重试或减少人数")
+            raw.toString()
+        }
+    }
     private fun storyScopeKey(thread: String?) = "${chapter?.id ?: "-"}:${thread ?: "-"}"
     suspend fun oneLineDraft(thread: String?) = store.oneLineDraft(copy.id, storyScopeKey(thread))
     suspend fun checkpointStory(thread: String?, draft: StoryDraft) =

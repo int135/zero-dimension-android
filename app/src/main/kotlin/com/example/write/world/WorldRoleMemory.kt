@@ -25,7 +25,7 @@ internal fun World.trackRoles(
     return buildMap {
         for (owner in frame.owners) {
             val text = replies.firstOrNull { it.roleId == owner.id }?.text.orEmpty()
-            val mine = changes.filter { it.target?.replaceFirst("角色：","角色:") == owner.target || (it.target == null && cast.size == 1) }
+            val mine = changes.filter { frame.resolveTarget(it.target) == owner.target }
             val direct = facts.filter { it.target == owner.target }
             if (mine.isEmpty() && direct.isEmpty()) continue
             // 每个人只可用自己的应答和本轮场景作证，其他人错误的状态不能覆盖本人的值。

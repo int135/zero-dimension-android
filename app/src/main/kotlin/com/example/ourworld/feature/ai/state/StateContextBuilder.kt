@@ -13,7 +13,10 @@ internal fun stateContext(baseline: StateBaseline): String {
         }
         appendLine("""只返回一个 JSON 对象：{"reply":"本轮正文","stateChanges":[]}。reply 必须是首个属性，正文里不要写状态指令。""")
         appendLine("逐人核对输入和正文，首次记录已明确的现状，之后跟踪穿着、饮食、身体、位置、情绪、动作和物品。仅提交本轮有变化的已声明字段。")
-        appendLine("evidence 必须逐字引用本轮正文或用户场景里的动作原句，不能引用角色对话栏、旧剧情或状态池。")
+        if (baseline.schema == StateSchema.characterDefaults()) {
+            appendLine("同一人有多项变化就逐项提交。交卷前检查正文末尾：开始新任务必须另填 /正在做的事，不能只记录穿着和饮食。")
+        }
+        appendLine("evidence 逐字引用本轮正文或场景中已经发生的动作。创作要求、角色对话栏、旧剧情和状态池不能作证。")
         appendLine("""格式示例（仅示意结构，不代表剧情）：{"target":"角色:姓名","path":"/穿着","op":"set","value":"衣物","evidence":"姓名换上了衣物"}。不要漏掉 evidence。""")
         append(stateChangeRules)
     }

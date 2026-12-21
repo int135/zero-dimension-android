@@ -51,6 +51,11 @@ private val WorldPanel.label: String get() = when (this) {
 
 @Composable
 internal fun BoxScope.WorldOverlay(ui: WorldController, world: World?, scene: World?, chat: World?) {
+    var library by remember(world?.id) { mutableStateOf(false) }
+    if (library && world != null) {
+        com.example.ourworld.feature.ai.CopyStoryLibrary(world.id, scenesFirst = true) { library = false; ui.open() }
+        return
+    }
     val pane = ui.pane ?: return
     val focus = LocalFocusManager.current
     val saved = rememberSaveableStateHolder()
@@ -109,6 +114,9 @@ internal fun BoxScope.WorldOverlay(ui: WorldController, world: World?, scene: Wo
                         PanelRow("继承剧情", ui, tag = "world.memory") { ui.advancePanel(WorldPanel.INHERITED_MEMORY) }
                     }
                     PanelRow("共同进度", ui) { ui.advancePanel(WorldPanel.NOTES) }
+                    PanelRow("剧情概要", ui, tag = "world.story", icon = R.drawable.ic_plot_summary) {
+                        library = true
+                    }
                 }
                 WorldPanel.EDIT_CHAT -> pane.target?.conversation?.let { conversation ->
                     WorldPickerList(ui, ::close) {
@@ -181,12 +189,16 @@ private fun PickerEntry(label: String, ui: WorldController, selected: Boolean, i
 }
 
 @Composable
-private fun PanelRow(label: String, ui: WorldController, tag: String? = null, selected: Boolean = false,
+private fun PanelRow(label: String, ui: WorldController, tag: String? = null, selected: Boolean = false, icon: Int? = null,
     destructive: Boolean = false, onClick: () -> Unit) {
     val tagged = if (tag == null) Modifier else Modifier.testTag(tag)
     Row(tagged.fillMaxWidth().heightIn(min = 48.dp).clipPanelRow(selected)
         .selectable(selected = selected, enabled = !ui.busy, role = Role.Button, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Icon(painterResource(icon), null, Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+        }
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             color = when {
                 destructive -> MaterialTheme.colorScheme.error

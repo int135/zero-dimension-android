@@ -130,7 +130,7 @@ internal fun CreativeMemoryRulesDialog(
             LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Text("衣物规则可在「场景与动作」里匹配动作词和衣物词。", style = MaterialTheme.typography.bodySmall)
-                    if (characters.isEmpty()) Text("先在创作设定中新增角色。")
+                    if (characters.isEmpty()) Text("先在「设定 → 角色」中新增角色。")
                     else if (rules?.isEmpty() == true) Text("暂无自定义规则。")
                     if (rules == null && error == null) Text("正在读取规则…")
                 }
