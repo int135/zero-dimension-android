@@ -28,20 +28,27 @@ internal fun ChatMessage(
     draftLabel: String = "片段送至章节草稿",
     onDraft: ((String) -> Unit)? = null,
     onNovel: (() -> Unit)? = null,
+    onRecall: (() -> Unit)? = null,
+    showCreativeSplit: Boolean = false,
 ) = key(message.id, message.role) {
     val fromUser = message.role == "user"
+    val fields = if (showCreativeSplit) message.creativeBubbleFields() else emptyList()
+    val commands = buildList {
+        if (onRecall != null) add(TurnCommand("撤回这条消息", onRecall))
+        if (onNovel != null) add(TurnCommand("到这里成章", onNovel))
+        if (rollbackEnabled && onRollback != null) add(TurnCommand(rollbackLabel, onRollback))
+    }
     val body: @Composable (Modifier) -> Unit = { modifier ->
-        if (!interactive) {
+        if (fields.isNotEmpty()) {
+            CreativeSplitBubble(fields, message.text, modifier, interactive, commands)
+        } else if (!interactive) {
             Text(message.text, modifier, style = writeBodyStyle())
         } else {
             SelectableBody(
                 message.text, modifier,
                 translate = !fromUser && message.complete && message.text.isNotBlank(),
                 excerptLabel = draftLabel, onExcerpt = onDraft,
-                turnCommands = buildList {
-                    if (onNovel != null) add(TurnCommand("到这里成章", onNovel))
-                    if (rollbackEnabled && onRollback != null) add(TurnCommand(rollbackLabel, onRollback))
-                },
+                turnCommands = commands,
             )
         }
     }

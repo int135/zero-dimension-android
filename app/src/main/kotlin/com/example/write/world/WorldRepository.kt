@@ -19,6 +19,7 @@ internal interface WorldStore {
     fun contactHistory(copy: String, roles: List<String>): List<com.example.write.contacts.ContactExchange> = emptyList()
     /** Compare the snapshot, including the cast, with current data in the same transaction. */
     fun commit(before: World, after: World)
+    fun recall(before: World, after: World, line: WorldLine) = commit(before, after)
 }
 
 internal interface WorldModel {
@@ -60,8 +61,8 @@ internal class WorldRepository(
     }
 
     suspend fun edit(id: String, goal: String, places: List<String>) = update(id) { world ->
-        val names = listOf(WorldPresets.main) + places.map { it.trim() }.filterNot { it == WorldPresets.main }
-        world.copy(goal = goal.trim(), places = names, casts = world.casts.filterKeys { it in names },
+        val names = places.map { it.trim() }
+        world.copy(goal = goal.trim(), places = names, place = world.place.ifEmpty { names.firstOrNull().orEmpty() }, casts = world.casts.filterKeys { it in names },
             selectedConversations = world.selectedConversations.filterKeys { it in names })
     }
 
@@ -76,10 +77,11 @@ internal class WorldRepository(
         val first = WorldConversation(UUID.randomUUID().toString(), place, "会话 1", roleIds.distinct(), world.tick)
         val added = base.copy(places = base.places + place, casts = base.casts + (place to roleIds.distinct()),
             savedConversations = base.savedConversations + first)
-        if (enter) added.visit(place, world.time) else added
+        if (enter) added.visit(place, world.time) else added.copy(place = world.place.ifEmpty { place })
     }
 
     suspend fun createConversation(id: String, name: String, roleIds: List<String>? = null) = update(id) { world ->
+        if (world.place !in world.places) throw ApiError(409, "请先选择或新建场景。")
         val active = world.activeConversation
         val actors = roleIds ?: world.present.map { it.id }
         world.checkRoles(actors)
@@ -121,12 +123,11 @@ internal class WorldRepository(
     suspend fun deletePlace(id: String, place: String, expected: World? = null) =
         update(id, reloadAfterCommit = true) { world ->
             world.checkExpected(expected)
-            if (place == WorldPresets.main) throw ApiError(422, "主线不能删除。")
             if (place !in world.places) throw ApiError(404, "这个场景已不存在。")
             val explicit = world.withSavedConversations()
             explicit.copy(
                 places = explicit.places.filterNot { it == place },
-                place = if (explicit.place == place) WorldPresets.main else explicit.place,
+                place = if (explicit.place == place) explicit.places.firstOrNull { it != place }.orEmpty() else explicit.place,
                 savedConversations = explicit.savedConversations.filterNot { it.place == place },
                 selectedConversations = explicit.selectedConversations - place,
                 turns = explicit.turns.filterNot { it.place == place },
@@ -172,6 +173,7 @@ internal class WorldRepository(
     }
 
     suspend fun advance(id: String, time: String = "") = update(id) { world ->
+        if (world.place !in world.places) throw ApiError(409, "请先选择或新建场景。")
         world.visit(world.place, time.trim().ifEmpty { world.time })
     }
 
@@ -208,8 +210,8 @@ internal class WorldRepository(
     private suspend fun freshTurn(id:String,expected:World?,generate:suspend (World)->World):WorldBook {
         store.syncPlot(id)
         return update(id) { world ->
-            // Only the overview may have advanced between painting this composer and tapping Send.
-            world.checkExpected(expected?.copy(mainline=world.mainline))
+            // The saved overview or player card may have changed since this composer was painted.
+            world.checkExpected(expected?.copy(mainline=world.mainline, playerRole=world.playerRole))
             generate(world)
         }.also { store.plotTurnCommitted(id) }
     }
@@ -220,6 +222,15 @@ internal class WorldRepository(
             ?: throw ApiError(404, "这条对话不在当前会话里。")
         world.copy(turns = world.turns.filterNot { it.conversationId == selected.conversationId && it.tick >= selected.tick })
             .refreshMemories()
+    }
+
+    suspend fun recallLine(expected: World, line: WorldLine): WorldBook = run {
+        val before = store.read().active ?: throw ApiError(409, "当前副本已更改。")
+        before.checkExpected(expected.copy(mainline = before.mainline))
+        val after = before.withoutLine(line)
+        currentCoroutineContext().ensureActive()
+        store.recall(before, after, line)
+        store.read() // Load version-valid plot summary and surviving time label, not the pre-delete UI snapshot.
     }
 
     private fun World.checkExpected(expected: World?) {

@@ -82,7 +82,7 @@ internal fun ColumnScope.WritingFields(editor: WritingEditor, repository: Creati
             Text(when {
                 editor.dirty -> "切换页面或副本时自动保存"
                 editor.saved -> "已保存，下次创作时生效"
-                else -> "世界和文风一起用于当前副本的 AI 创作"
+                else -> "世界和文风一起用于当前副本的主线创作"
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         } else if (editor.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     }

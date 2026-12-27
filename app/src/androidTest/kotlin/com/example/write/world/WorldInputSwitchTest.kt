@@ -4,9 +4,13 @@ import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -39,11 +43,15 @@ class WorldInputSwitchTest {
         }
         var dark by mutableStateOf(false)
         val drafts = WorldDrafts().also { it[copy] = WorldDraft(targetId = "role") }
+        lateinit var focusManager: FocusManager
         compose.setContent {
             val scope = rememberCoroutineScope()
             val ui = remember { WorldController(scope, drafts, repo, resume) }
             LaunchedEffect(ui) { ui.load() }
-            WriteTheme(dark = dark) { Box(Modifier.width(302.dp)) { WorldContent(ui, {}, {}) } }
+            WriteTheme(dark = dark) {
+                focusManager = LocalFocusManager.current
+                Box(Modifier.width(302.dp)) { WorldContent(ui, {}, {}) }
+            }
         }
         compose.waitUntil(8000) { compose.onAllNodes(hasTestTag("world.draft") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         for (night in listOf(false, true)) {
@@ -51,8 +59,38 @@ class WorldInputSwitchTest {
             val toggle = compose.onNodeWithTag("world.split").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
             val palette = if (night) nightPalette else daylightPalette
             fun assertArrows(scene: Boolean) {
-                val pixels = toggle.captureToImage().toPixelMap()
+                toggle.assertIsEnabled().assertContentDescriptionEquals(if (scene) "切换到我说" else "切换到场景与动作")
+                // Test the settled enabled tint separately from the interaction layer.
+                // The behavior below still checks that switching fields focuses the new editor,
+                // then checks both drafts survive the switch.
+                compose.runOnIdle { focusManager.clearFocus(force = true) }
+                // The actual screen uses a RenderThread indication after taps. Capture
+                // the settled enabled glyph, not an intermediate focus/ripple overlay.
+                compose.mainClock.advanceTimeBy(1000)
+                compose.waitForIdle()
                 val ink = if (scene) palette.primary else palette.onSurfaceVariant
+                fun matching(c: androidx.compose.ui.graphics.Color) =
+                    maxOf(abs(c.red - ink.red), abs(c.green - ink.green), abs(c.blue - ink.blue)) < .08f
+                var image = toggle.captureToImage()
+                // RenderThread ripples use wall-clock frames, not the Compose test clock.
+                // Require settled actual pixels within a bounded window (same tolerance).
+                compose.waitUntil(timeoutMillis = 5000) {
+                    image = toggle.captureToImage()
+                    val actual = image.toPixelMap()
+                    fun found(upper: Boolean): Boolean {
+                        val ys = if (upper) actual.height / 4 until actual.height / 2
+                                 else actual.height / 2 until actual.height * 3 / 4
+                        return ys.any { y -> (actual.width / 4 until actual.width * 3 / 4).any { x -> matching(actual[x, y]) } }
+                    }
+                    found(true) && found(false)
+                }
+                val pixels = image.toPixelMap()
+                val bitmap = image.asAndroidBitmap()
+                val cache=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+                java.io.File(cache,"world-switch-$night-$scene.png").outputStream().use {
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                }
+
                 fun span(upper: Boolean): Int {
                     val ys = if (upper) pixels.height / 4 until pixels.height / 2
                              else pixels.height / 2 until pixels.height * 3 / 4
@@ -60,7 +98,7 @@ class WorldInputSwitchTest {
                     var right = -1
                     for (y in ys) for (x in pixels.width / 4 until pixels.width * 3 / 4) {
                         val c = pixels[x, y]
-                        if (maxOf(abs(c.red - ink.red), abs(c.green - ink.green), abs(c.blue - ink.blue)) < .08f) {
+                        if (matching(c)) {
                             left = minOf(left, x)
                             right = maxOf(right, x)
                         }
@@ -70,7 +108,13 @@ class WorldInputSwitchTest {
                 val top = span(true)
                 val bottom = span(false)
                 val delta = if (scene) bottom - top else top - bottom
-                assertTrue("both arrows must render; only the active row is longer (scene=$scene, night=$night, top=$top, bottom=$bottom)",
+                val histogram = mutableMapOf<Int,Int>()
+                for (y in pixels.height / 4 until pixels.height * 3 / 4) for (x in pixels.width / 4 until pixels.width * 3 / 4) {
+                    val argb = pixels[x,y].toArgb()
+                    histogram[argb] = (histogram[argb] ?: 0) + 1
+                }
+                val frequent=histogram.entries.sortedByDescending { it.value }.take(8).map { it.key.toUInt().toString(16) + ":" + it.value }
+                assertTrue("both arrows must render; only the active row is longer (scene=$scene, night=$night, top=$top, bottom=$bottom, expected=${ink.toArgb().toUInt().toString(16)}, pixels=$frequent)",
                     minOf(top, bottom) > 2 && delta >= with(compose.density) { 2.dp.toPx() })
             }
             assertArrows(scene = false)

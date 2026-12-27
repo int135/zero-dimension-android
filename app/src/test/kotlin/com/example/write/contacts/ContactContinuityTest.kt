@@ -9,7 +9,9 @@ import org.junit.Test
 class ContactContinuityTest {
     private val wei = WorldRole("阿微", "研究生", "A")
     private val yu = WorldRole("小宇", "设计师", "B")
-    private val world = World("one", "合成副本", roles = listOf(wei, yu))
+    private val world = World("one", "合成副本", places = listOf("工会"), roles = listOf(wei, yu),
+        savedConversations = listOf(WorldConversation("guild", "工会", "会话 1", listOf(wei.id, yu.id), 0)),
+        usesSavedConversations = true)
     private val mail = listOf(ContactExchange(20, "B", "小宇", "海报用红色", "好，我来画草图。"),
         ContactExchange(15, "A", "阿微", "明早交换蓝色档案", "约在北门，先别告诉别人。"))
     private fun scene(text: String, target: String? = null) =

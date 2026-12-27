@@ -182,7 +182,7 @@ internal fun packCreativeTurn(
     return PackedTurn(messages, refs, omitted.isNotEmpty() || recent != eligible.takeLast(recent.size), summary)
 }
 
-/** Compose the creative chat request without imposing an output style on the author's directions. */
+/** Mainline prose only: use the default layout unless the author specifies another. */
 internal fun packCreativeChatTurn(
     before: String,
     sceneRule: String,
@@ -195,6 +195,6 @@ internal fun packCreativeChatTurn(
     query: String,
     budget: Int = INPUT_BUDGET,
 ): PackedTurn {
-    val notes = listOf(sceneRule, ending, turn.guidance, state, turn.narration).filter(String::isNotBlank).joinToString("\n")
+    val notes = listOf(sceneRule, ending, turn.guidance, turn.narration, DEFAULT_PROSE_LAYOUT, state).filter(String::isNotBlank).joinToString("\n")
     return packCreativeTurn(before, notes, turn.content, history, checkpoint, candidates, query, budget)
 }

@@ -10,7 +10,7 @@ import org.junit.Test
 class WorldSplitInputTest {
     private val lin = WorldRole("林澈", "擅长修塔", "lin")
     private val ali = WorldRole("阿梨", "负责记录", "ali")
-    private val seed = World("copy-A", "本副本", roles = listOf(lin, ali),
+    private val seed = World("copy-A", "本副本", places = listOf(WorldPresets.main), roles = listOf(lin, ali),
         notes = "不应出现的旧共享笔记", mainline = "已保存的完整概括：取得灯塔钥匙。")
     private class MemoryStore(var world: World) : WorldStore {
         var commits = 0

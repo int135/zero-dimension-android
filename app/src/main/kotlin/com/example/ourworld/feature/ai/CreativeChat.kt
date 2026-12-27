@@ -236,7 +236,7 @@ internal fun Chat(
         val previousEditor = LocalAiEditor(thread, draft, creativeInput)
         focus.clearFocus()
         val previous = messages
-        messages = previous + AiMessage("user", question)
+        messages = previous + AiMessage("user", question, splitInput = structuredInput?.split == true)
         if (!continuing) creativeInput = creativeInput.clearFields()
         error = null
         memoryNotice = null
@@ -418,6 +418,7 @@ internal fun Chat(
                 ChatMessage(
                     message,
                     interactive = true,
+                    showCreativeSplit = true,
                     onDraft = if (manuscript != null && message.role == "assistant" && canUseActions) {
                         { excerpt -> reviewing = message.copy(text = excerpt) }
                     } else null,
@@ -465,7 +466,7 @@ internal fun Chat(
                     }
                 })
                 com.example.write.RoleMemoryTool(memoryOn, canUseActions, "creative.role-memory",
-                    "AI 创作当前副本", onInspect = { inspectMemory = true }, dormant = dormantMemory) { enabled ->
+                    "主线当前副本", onInspect = { inspectMemory = true }, dormant = dormantMemory) { enabled ->
                     updating = true
                     error = null
                     scope.launch {

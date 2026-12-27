@@ -1,5 +1,9 @@
 package com.example.ourworld.feature.ai
 
+// 全部副本新生成正文的默认排版与视角。不改变外层数据格式，不重排历史正文。
+internal const val DEFAULT_PROSE_LAYOUT = "正文默认排版（作者另有明确排版要求时从其要求）：旁白、动作和说话提示与对白分段。角色实际说出口的话用中文双引号“”括起，每次发言独占一个自然段，段间空一行。没有对白时不加台词。" +
+    "\n正文默认视角（作者另有明确视角要求时从其要求）：以用户本人为“我”的第一人称视角叙述，其他角色不是旁白中的“我”；提及其他角色时，非必要一律用角色名指代。引号内的对白按实际说话人自然使用“我”和“你”。"
+
 // 从左至右取完整姓名。“林安然”不能同时算作点到了“林安”。
 internal fun mentionedNames(text: CharSequence, names: List<String>): Set<String> {
     if (text.isEmpty() || names.isEmpty()) return emptySet()
@@ -54,7 +58,7 @@ internal fun novelDirection(cards: List<CreativeCharacter>, input: CreativeInput
         }
         if (addressed != null) appendLine("本轮指定回应者为「$addressed」，请用「$addressed」的姓名引出其动作和台词。按场景安排其回应。")
         appendLine("写连贯小说段落。人物出场和切换时以对应的完整姓名起笔，明确谁在行动、谁在说话。姓名、身份、经历、物品不得互换。")
-        appendLine("旁白一律用“我”指用户，不用第二人称。角色台词放在中文双引号内，用姓名和动作引出。不要裸写台词、角色标签或照抄历史中的错称。")
+        appendLine("旁白一律用“我”指用户，不用第二人称。用姓名和动作引出台词。不要裸写台词、角色标签或照抄历史中的错称。")
         append("旁白从我的眼睛看出去，用“向我走来”“看着我”“落在我身上”等自然表述。默认全篇中文。对比不同角色时，用姓名和动词说清谁做什么、谁使用什么，保持各自的说话习惯。")
     }
 }
@@ -139,8 +143,7 @@ internal class NovelProse(private val respondent: String?) {
 internal fun namedAnswer(name: String, raw: String): String {
     val reply = raw.trim()
     if (reply.isEmpty()) return ""
-    val speech = reply.removePrefix("$name：").removePrefix("$name:").trim()
+    val speech = reply.removePrefix("${name}答道：").removePrefix("$name：").removePrefix("$name:").trim()
         .removeSurrounding("“", "”").removeSurrounding("\"").removeSurrounding("「", "」").removeSurrounding("‘", "’")
-    if (speech.startsWith(name)) return speech
-    return "${name}答道：“$speech”"
+    return "${name}答道：\n\n“$speech”"
 }

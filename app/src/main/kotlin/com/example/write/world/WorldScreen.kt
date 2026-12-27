@@ -107,11 +107,21 @@ internal fun WorldContent(ui: WorldController, onOpenMenu: () -> Unit, onNovel: 
                         onNovel(NovelCutoff(chat.id, NovelSource.SCENE, id))
                     }
                 } else {
-                    Spacer(Modifier.fillMaxWidth().weight(1f).testTag("world.empty-history"))
+                    Box(Modifier.fillMaxWidth().weight(1f).testTag("world.empty-history"), contentAlignment = Alignment.Center) {
+                        if (world != null && world.places.isEmpty()) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("暂无场景", style = MaterialTheme.typography.titleMedium)
+                                Text("主线正文在创作板块，这里可以新建独立场景。", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = { ui.open(WorldPanel.NEW_PLACE) }, enabled = !ui.busy && !showingPanel,
+                                    modifier = Modifier.testTag("world.new-place-empty")) { Text("新建场景") }
+                            }
+                        }
+                    }
                 }
             }
             WorldComposer(world, scene, chat, ui, when {
-                world == null && ui.book.worlds.isEmpty() && !ui.busy -> "先在 AI 创作中建立副本"
+                world == null && ui.book.worlds.isEmpty() && !ui.busy -> "先在主线中建立副本"
                 world == null -> "请先选择副本"
                 scene == null -> "选择或新建场景"
                 chat == null -> "选择或新建会话"
@@ -199,6 +209,7 @@ private fun WorldHistory(world: World, ui: WorldController, modifier: Modifier, 
                     onDraft = if (!canInteract) null else { { excerpt -> ui.quote(turn.place, "我", excerpt) } },
                     rollbackLabel = "撤回并编辑", rollbackEnabled = canInteract,
                     onRollback = { ui.chooseRewind(turn) },
+                    onRecall = if (!canInteract) null else { { ui.chooseRecall(world, turn, null) } },
                     onNovel = if (!canInteract) null else { { focus.clearFocus(); onNovel(turn.id + ":0") } })
                 turn.replies.forEachIndexed { index, reply ->
                     Text(reply.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
@@ -208,7 +219,8 @@ private fun WorldHistory(world: World, ui: WorldController, modifier: Modifier, 
                         onDraft = if (!canInteract) null else { { excerpt -> ui.quote(turn.place, reply.name, excerpt) } },
                         rollbackLabel = if (turn.isContinuation) "撤回续写" else "撤回并编辑",
                         rollbackEnabled = canInteract, onRollback = { ui.chooseRewind(turn) },
-                        onNovel = if (!canInteract) null else { { focus.clearFocus(); onNovel(turn.id + ":" + (index + 1)) } })
+                        onRecall = if (!canInteract) null else { { ui.chooseRecall(world, turn, reply.roleId) } },
+                        onNovel = if (!canInteract) null else { { focus.clearFocus(); onNovel(turn.id + ":" + (reply.materialPart ?: (index + 1))) } })
                 }
             }
         }
@@ -259,7 +271,7 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
                 key(world?.id, world?.activeConversationId) {
                     var inspect by remember { mutableStateOf(false) }
                     com.example.write.RoleMemoryTool(world?.memoryEnabled, enabled && world != null,
-                        "world.role-memory", "多人场景当前会话", onInspect = { inspect = true }) {
+                        "world.role-memory", "场景当前会话", onInspect = { inspect = true }) {
                         if (world != null) ui.toggleMemory(world)
                     }
                     if (inspect && world != null) WorldMemoryDetails(world) { inspect = false }

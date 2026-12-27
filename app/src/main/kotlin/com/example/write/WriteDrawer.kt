@@ -173,9 +173,9 @@ internal fun WriteDrawer(
                                 WritingBranch("游戏", R.drawable.ic_drawer_gamepad, active = false, last = true, onClick = null)
                             }
                             WritingSection("创作", contactsSelected || studioSelected || worldSelected) {
-                                WritingBranch("AI 创作", R.drawable.ic_ai_idea_bulb, studioSelected, last = false) { close(onStudio) }
-                                WritingBranch("多人场景", R.drawable.ic_world, worldSelected, last = false) { close(onWorld) }
-                                WritingBranch("角色聊天", R.drawable.ic_role_contacts, contactsSelected, last = true) { close(onContacts) }
+                                WritingBranch("主线", R.drawable.ic_mainline_page, studioSelected, last = false) { close(onStudio) }
+                                WritingBranch("场景", R.drawable.ic_world, worldSelected, last = false) { close(onWorld) }
+                                WritingBranch("聊天", R.drawable.ic_role_contacts, contactsSelected, last = true) { close(onContacts) }
                             }
                             WritingSection("设定", creativeConfigSelected) {
                                 WritingBranch("角色", R.drawable.ic_setting_role, creativeConfigSelected && configPage == Page.CREATIVE_CONFIG, last = false) {

@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMen
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.write.ToolbarProbe
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.write.WriteTheme
@@ -23,9 +24,68 @@ import org.junit.runner.RunWith
 class WorldScreenTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun emptyNewCopyCreatesAndDeletesAnOrdinaryNamedScene() {
+        val dark = androidx.compose.runtime.mutableStateOf(false)
+        val store=object:WorldStore {
+            @Volatile var current=World("empty","空副本")
+            override suspend fun read()=WorldBook(listOf(current), current.id, explicitlySelected=true)
+            override suspend fun select(id:String)=Unit
+            override fun commit(before:World,after:World) { check(before==current);current=after }
+        }
+        val repo=WorldRepository(store) { error("Scene management must not invoke a model") }
+        compose.setContent {
+            val scope=rememberCoroutineScope()
+            val ui=remember { WorldController(scope,WorldDrafts(),repo) }
+            LaunchedEffect(ui){ui.load()}
+            WriteTheme(dark=dark.value) {
+                com.example.write.WritePageSurface(creative=true) { WorldContent(ui,{},{}) }
+            }
+        }
+        fun waitFor(matcher:SemanticsMatcher)=compose.waitUntil(5000){ compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+        waitFor(hasTestTag("world.new-place-empty") and isEnabled())
+        compose.onNodeWithTag("world.pick-chat").assertIsNotEnabled()
+        compose.onNodeWithTag("world.draft").assertIsNotEnabled()
+        compose.onNodeWithTag("world.pick-place").performClick()
+        compose.onNodeWithText("主线",substring=false).assertDoesNotExist()
+        compose.onNodeWithText("暂无场景，可新建一个地点开始创作。").assertExists()
+        compose.onNodeWithContentDescription("关闭面板").performClick()
+        compose.onNodeWithTag("world.new-place-empty").performClick()
+        compose.onNodeWithTag("world.name").performTextReplacement("工会")
+        compose.onNodeWithTag("world.confirm").performClick()
+        waitFor(hasTestTag("world.pick-chat") and isEnabled())
+        assertEquals(listOf("工会"),store.current.places)
+        assertEquals("工会",store.current.place)
+        fun capture(label: String) {
+            compose.waitForIdle()
+            val bitmap=compose.onNodeWithTag("world.screen").captureToImage().asAndroidBitmap()
+            val cache=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+            java.io.File(cache,"zero-scene-preview-"+label+".png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+            }
+            bitmap.recycle()
+        }
+        compose.onNodeWithContentDescription("场景：工会").assertIsDisplayed()
+        capture("day")
+        compose.runOnIdle { dark.value=true }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("场景：工会").assertIsDisplayed()
+        compose.onNodeWithTag("world.pick-chat").assertIsEnabled()
+        assertEquals("工会",store.current.place)
+        capture("night")
+        compose.onNodeWithTag("world.pick-place").performClick()
+        compose.onNodeWithContentDescription("删除场景：工会").performClick()
+        compose.onNodeWithTag("world.confirm").performClick()
+        waitFor(hasTestTag("world.new-place") and isEnabled())
+        compose.onNodeWithText("主线",substring=false).assertDoesNotExist()
+        compose.onNodeWithContentDescription("关闭面板").performClick()
+        waitFor(hasTestTag("world.new-place-empty") and isEnabled())
+        assertTrue(store.current.places.isEmpty())
+        assertTrue(store.current.conversations.isEmpty())
+    }
+
     @Test fun oneOverlayOnChatCanvasWithIndependentSessionsExplicitSendAndRewind() {
         val store = object : WorldStore {
-            @Volatile var current = World("copy", "游戏原型", roles = listOf(
+            @Volatile var current = World("copy", "游戏原型", places = listOf(WorldPresets.main), roles = listOf(
                 WorldRole("小白", "负责美术", "artist"), WorldRole("小蓝", "负责策划", "designer"),
             ), mainline = "虚构测试：曾经约好画素描。")
             override suspend fun read() = WorldBook(listOf(current), current.id)
@@ -270,7 +330,8 @@ class WorldScreenTest {
         assertEquals("",drafts[other].text)
         icon("关闭面板").performClick()
         tag("pick-place").performClick()
-        icon("删除场景：主线").assertDoesNotExist()
+        // An existing real scene called 主线 is an ordinary scene, not a reserved placeholder.
+        icon("删除场景：主线").assertWidthIsEqualTo(48.dp).assertIsEnabled()
         icon("删除场景：海边").assertWidthIsEqualTo(48.dp).performClick()
         compose.onNodeWithText("场景「海边」",substring=true).assertExists()
         tag("confirm").performClick()
@@ -289,7 +350,7 @@ class WorldScreenTest {
         val b = WorldRole("小雪", "医生", "b")
         val old = WorldTurn("past", main, "天亮了吗？", listOf(WorldReply(a.name, "天亮了。", a.id, "")), 1, "",
             listOf(a.id), "first")
-        val seed = World("copy", "合成副本", roles = listOf(a, b), turns = listOf(old), tick = 1,
+        val seed = World("copy", "合成副本", places = listOf(main), roles = listOf(a, b), turns = listOf(old), tick = 1,
             savedConversations = listOf(WorldConversation("first", main, "当前会话", listOf(a.id), 0),
                 WorldConversation("other", main, "另一次会话", listOf(b.id), 0)),
             selectedConversations = mapOf(main to "first"), usesSavedConversations = true).refreshMemories()

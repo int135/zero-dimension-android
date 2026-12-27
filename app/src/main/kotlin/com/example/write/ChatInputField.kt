@@ -93,6 +93,17 @@ internal fun ChatInputField(
         enabled = editable,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         textStyle = writeBodyStyle(),
+        // A draft remains readable while generation temporarily locks its input.
+        colors = if (LocalWriteDarkTheme.current) {
+            val colors = MaterialTheme.colorScheme
+            OutlinedTextFieldDefaults.colors(
+                focusedTextColor = colors.onSurface, unfocusedTextColor = colors.onSurface,
+                disabledTextColor = colors.onSurfaceVariant, disabledLabelColor = colors.onSurfaceVariant,
+                disabledBorderColor = colors.outlineVariant,
+                focusedLabelColor = colors.primary, unfocusedLabelColor = colors.onSurfaceVariant,
+                focusedBorderColor = colors.primary, unfocusedBorderColor = colors.outline,
+            )
+        } else OutlinedTextFieldDefaults.colors(),
         maxLines = 5,
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth().keepContentDrag().testTag(fieldTag),

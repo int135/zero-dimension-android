@@ -145,8 +145,8 @@ internal fun CreationHome(onOpenMenu: () -> Unit, onOpen: (Page) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             HomeHeading(HomeTab.CREATE, onOpenMenu)
-            CreationLink("AI 创作", R.drawable.ic_ai_idea_bulb) { onOpen(Page.STUDIO) }
-            CreationLink("多人场景", R.drawable.ic_world) { onOpen(Page.WORLD) }
+            CreationLink("主线", R.drawable.ic_mainline_page) { onOpen(Page.STUDIO) }
+            CreationLink("场景", R.drawable.ic_world) { onOpen(Page.WORLD) }
             CreationLink("小说章节", R.drawable.ic_chapter_contents) { onOpen(Page.NOVEL) }
             CreationLink("角色", R.drawable.ic_setting_role) { onOpen(Page.CREATIVE_CONFIG) }
             CreationLink("世界", R.drawable.ic_setting_world) { onOpen(Page.WORLD_CONFIG) }

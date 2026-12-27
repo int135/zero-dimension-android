@@ -95,7 +95,10 @@ internal fun OneLineDialog(
                     checkpoint(initial)
                     draft = initial
                 }
-                OneLineWriter(online, generate).write(initial) { updated ->
+                OneLineWriter(online) { turn ->
+                    if (initial.source?.usesContactEvidence == true) validate(initial)
+                    generate(turn)
+                }.write(initial) { updated ->
                     withContext(NonCancellable) {
                         checkpoint(updated)
                         draft = updated

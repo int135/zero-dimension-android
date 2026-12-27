@@ -90,7 +90,7 @@ class WorldHardDeletionTest {
         assertEquals(mapOf(sibling.place to listOf(role.id)), result.casts)
         assertEquals(mapOf(sibling.place to sibling.id), result.selectedConversations)
         assertTrue(result.visits.isEmpty())
-        assertEquals(422, (runCatching { repo.deletePlace("copy", main) }.exceptionOrNull() as ApiError).status)
+        assertFalse(repo.deletePlace("copy", main).active!!.places.contains(main))
         val recreated = repo.createPlace("copy", place).active!!.conversations.single { it.place == place }
         assertFalse(recreated.id in setOf(a.id, b.id, sceneDefaultId(place)))
     }

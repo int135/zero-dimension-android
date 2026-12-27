@@ -144,7 +144,7 @@ internal fun SQLiteDatabase.plotBatch(copy: String, version: PlotVersion,through
                 } else {
                     val obj=JSONObject(rows.getString(10) ?: throw PlotProblem(PlotIssue.SOURCE))
                     val replies=obj.getJSONArray("replies")
-                    if(replies.length()==0) throw PlotProblem(PlotIssue.SOURCE)
+                    if(replies.length()==0 && (!obj.optBoolean("withdrawnReplies") || obj.optString("words").isBlank())) throw PlotProblem(PlotIssue.SOURCE)
                     buildString {
                         val words=obj.optString("words")
                         if(words.isNotBlank()) appendLine("玩家："+words)

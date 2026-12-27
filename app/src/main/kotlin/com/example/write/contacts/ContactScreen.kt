@@ -1,6 +1,7 @@
 package com.example.write.contacts
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -86,7 +88,7 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
         if (copy != null) Box {
             var expanded by remember(copyId, roleId) { mutableStateOf(false) }
             IconButton(onClick = { focus.clearFocus(); expanded = true }, modifier = Modifier.testTag("contacts.more")) {
-                Icon(painterResource(R.drawable.ic_world_more), "更多角色聊天工具")
+                Icon(painterResource(R.drawable.ic_world_more), "更多聊天工具")
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 com.example.ourworld.feature.ai.CreativeMenuItem("剧情概要", R.drawable.ic_plot_summary, "contacts.story") {
@@ -107,24 +109,46 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
                 key(copy.id, role.id) {
                     val state = remember(port) { getThread(Peer(copy.id, role.id)) }
                     LaunchedEffect(state) { state.open() }
+                    var historyOpen by remember { mutableStateOf(false) }
+                    var pendingDelete by remember { mutableStateOf<Set<String>?>(null) }
+                    val canDelete = state.ready && !state.loading && !state.sending && !state.deleting
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { focus.clearFocus(); roleId = null }, modifier = Modifier.testTag("contacts.back")) {
                             Icon(painterResource(R.drawable.ic_world_back), "返回通讯录", Modifier.size(20.dp))
                         }
                         Text(role.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(enabled = state.ready && !state.loading, onClick = {
+                            focus.clearFocus(); historyOpen = true
+                        }, modifier = Modifier.testTag("contacts.manage")) { Text("历史记录") }
                         tools()
                     }
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
-                    PrivateMessages(state, role.name, Modifier.weight(1f))
-                    if (state.ready) ChatInputField(state.draft, false, editable = !state.sending && !state.loading,
-                        canSend = state.draft.isNotBlank(), generating = state.sending,
+                    PrivateMessages(state, role.name, Modifier.weight(1f), onRecall = { id ->
+                        if (canDelete) { focus.clearFocus(); pendingDelete = setOf(id) }
+                    })
+                    if (state.ready) ChatInputField(state.draft, false, editable = !state.sending && !state.loading && !state.deleting,
+                        canSend = state.draft.isNotBlank() && !state.deleting, generating = state.sending,
                         fieldTag = "contacts.input", actionTag = "contacts.send", onChange = state::edit,
                         onSend = state::send, onStop = state::stop, label = "发消息")
+                    if (historyOpen) ContactHistoryDialog(state, role.name,
+                        onClose = { historyOpen = false }, onDelete = { pendingDelete = it })
+                    pendingDelete?.let { ids ->
+                        AlertDialog(onDismissRequest = { pendingDelete = null },
+                            title = { Text(if (ids.size == 1) "撤回该回合？" else "删除选中的 ${ids.size} 个回合？") },
+                            text = { Text("每个回合的你的消息和角色回复都会从本机聊天记录中删除，无法恢复。这是系统操作，不会成为剧情事件；已写入正文或成章的内容保留。") },
+                            confirmButton = {
+                                TextButton(enabled = canDelete, modifier = Modifier.testTag("contacts.delete.confirm"), onClick = {
+                                    pendingDelete = null
+                                    state.delete(ids)
+                                }) { Text("确认删除", color = colors.error) }
+                            },
+                            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } })
+                    }
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("角色聊天", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text("聊天", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     copy?.let { Text(it.name, Modifier.widthIn(max = 150.dp), style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     tools()
@@ -132,7 +156,7 @@ internal fun ContactContent(port: InboxPort, getThread: (Peer) -> PrivateThread)
                 when {
                     copies == Directory.Loading || roles == Directory.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     copies == Directory.Failure || roles == Directory.Failure -> CenterNote("暂时无法读取通讯录", "重试") { refresh++ }
-                    copies is Directory.Found && copies.rows.isEmpty() -> CenterNote("还没有创作副本", if (nav != null) "去 AI 创作" else null) {
+                    copies is Directory.Found && copies.rows.isEmpty() -> CenterNote("还没有创作副本", if (nav != null) "去主线" else null) {
                         nav?.select(Page.STUDIO)
                     }
                     copy == null -> CenterNote("选择一个副本，查看其中的角色", "选择副本") { picking = true }
@@ -211,7 +235,7 @@ private fun ColumnScope.CenterNote(text: String, action: String? = null, click: 
 }
 
 @Composable
-private fun PrivateMessages(thread: PrivateThread, name: String, modifier: Modifier) {
+private fun PrivateMessages(thread: PrivateThread, name: String, modifier: Modifier, onRecall: (String) -> Unit) {
     val connected = thread.ready
     val list = rememberLazyListState()
     LaunchedEffect(thread.turns.lastOrNull()?.id, thread.sending) {
@@ -223,9 +247,13 @@ private fun PrivateMessages(thread: PrivateThread, name: String, modifier: Modif
             LazyColumn(Modifier.fillMaxSize().testTag("contacts.history"), state = list,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(thread.turns, key = { it.id }) { turn ->
-                    Bubble(turn.userText, true)
-                    Spacer(Modifier.height(6.dp))
-                    Bubble(turn.reply, false)
+                    Bubble(turn.userText, true, tag = "contacts.bubble.user." + turn.id,
+                        action = {
+                            RecallTurnButton(turn.id, !thread.loading && !thread.sending && !thread.deleting,
+                                onClick = { onRecall(turn.id) })
+                        })
+                    Spacer(Modifier.height(8.dp))
+                    Bubble(turn.reply, false, tag = "contacts.bubble.role." + turn.id)
                 }
                 if (thread.sending) item("pending") {
                     Bubble(thread.draft, true)
@@ -237,7 +265,7 @@ private fun PrivateMessages(thread: PrivateThread, name: String, modifier: Modif
             Text("给" + name + "发条消息吧", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium)
         }
-        if (thread.loading) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+        if (thread.loading || thread.deleting) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
     }
     thread.issue?.let { problem ->
         Row(Modifier.fillMaxWidth().keepContentDrag(), verticalAlignment = Alignment.CenterVertically) {
@@ -250,15 +278,103 @@ private fun PrivateMessages(thread: PrivateThread, name: String, modifier: Modif
 }
 
 @Composable
-private fun Bubble(text: String, mine: Boolean) {
+private fun ContactHistoryDialog(thread: PrivateThread, name: String, onClose: () -> Unit, onDelete: (Set<String>) -> Unit) {
+    val ids = thread.turns.map { it.id }.toSet()
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var expanded by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(ids) { selected = selected intersect ids; expanded = expanded intersect ids }
+    val validSelection = selected intersect ids
+    val available = !thread.sending && !thread.loading && !thread.deleting
+    AlertDialog(onDismissRequest = { if (!thread.deleting) onClose() },
+        title = { Text("$name · 聊天历史") },
+        text = {
+            Column(Modifier.fillMaxWidth().testTag("contacts.manage.dialog"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${thread.turns.size} 个完整回合", style = MaterialTheme.typography.labelLarge)
+                if (thread.deleting) LinearProgressIndicator(Modifier.fillMaxWidth())
+                thread.issue?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (ids.isEmpty()) Text("暂无聊天记录。")
+                else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = available, onClick = { selected = if (validSelection == ids) emptySet() else ids }) {
+                            Text(if (validSelection == ids) "取消全选" else "全选")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(enabled = available, modifier = Modifier.testTag("contacts.clearHistory"), onClick = { onDelete(ids) }) {
+                            Text("清空历史", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    LazyColumn(Modifier.heightIn(max = 330.dp).testTag("contacts.manage.list"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(thread.turns.asReversed(), key = { it.id }) { turn ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Checkbox(checked = turn.id in validSelection, enabled = available,
+                                    modifier = Modifier.testTag("contacts.select." + turn.id),
+                                    onCheckedChange = { checked -> selected = if (checked) selected + turn.id else selected - turn.id })
+                                Column(Modifier.weight(1f).clickable {
+                                    expanded = if (turn.id in expanded) expanded - turn.id else expanded + turn.id
+                                }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    val lines = if (turn.id in expanded) Int.MAX_VALUE else 3
+                                    Text("我：" + turn.userText, maxLines = lines, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium)
+                                    Text("$name：" + turn.reply, maxLines = lines, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = available && validSelection.isNotEmpty(), modifier = Modifier.testTag("contacts.deleteSelected"),
+                onClick = { onDelete(validSelection) }) { Text("删除选中 (${validSelection.size})") }
+        },
+        dismissButton = { TextButton(enabled = !thread.deleting, onClick = onClose) { Text("关闭") } })
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecallTurnButton(id: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val label = "撤回本回合"
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(enabled = enabled, onClick = onClick,
+            modifier = Modifier.size(48.dp).testTag("contacts.recall." + id),
+            colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onSurfaceVariant)) {
+            Icon(painterResource(R.drawable.ic_contact_recall), contentDescription = label, modifier = Modifier.size(17.dp))
+        }
+    }
+}
+
+@Composable
+private fun Bubble(text: String, mine: Boolean, tag: String? = null, action: (@Composable () -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    val dark = LocalWriteDarkTheme.current
+    // Accent ink for the player, a quieter paper surface for the other character.
+    // In night mode use a softened purple rather than the very bright accent swatch.
+    val fill = if (!mine) colors.surface else if (dark)
+        lerp(colors.primaryContainer, colors.primary, .23f) else lerp(colors.primary, colors.primaryContainer, .06f)
+    val ink = if (!mine) colors.onSurface else if (dark) colors.onPrimaryContainer else colors.onPrimary
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-        Surface(modifier = Modifier.widthIn(max = maxWidth * .84f),
-            shape = RoundedCornerShape(15.dp, 15.dp, if (mine) 4.dp else 15.dp, if (mine) 15.dp else 4.dp),
-            color = if (mine) colors.primaryContainer else colors.surfaceContainerHigh,
-            contentColor = if (mine) colors.onPrimaryContainer else colors.onSurface) {
-            SelectionContainer { Text(text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                style = writeBodyStyle(MaterialTheme.typography.bodyLarge)) }
+        val bubbleWidth = if (action == null) maxWidth * .82f
+            else minOf(maxWidth * .82f, (maxWidth - 48.dp).coerceAtLeast(1.dp))
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+            action?.invoke()
+            Surface(modifier = Modifier.widthIn(max = bubbleWidth).then(if (tag != null) Modifier.testTag(tag) else Modifier),
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
+                    bottomEnd = if (mine) 5.dp else 18.dp, bottomStart = if (mine) 18.dp else 5.dp),
+                color = fill, contentColor = ink,
+                border = if (mine) null else BorderStroke(.8.dp, colors.outlineVariant)) {
+                SelectionContainer {
+                    Text(text, Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        style = writeBodyStyle(MaterialTheme.typography.bodyLarge))
+                }
+            }
         }
     }
 }

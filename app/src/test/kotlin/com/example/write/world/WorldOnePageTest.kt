@@ -7,8 +7,8 @@ import org.junit.Test
 /** Actual chat controller and application repository; no device data, network or model. */
 class WorldOnePageTest {
     private val actor = WorldRole("甲", "画图", "a")
-    private val entries = linkedMapOf("a" to World("a", "同名", roles = listOf(actor)),
-        "b" to World("b", "同名", roles = listOf(actor.copy(id = "b"))))
+    private val entries = linkedMapOf("a" to World("a", "同名", places = listOf(WorldPresets.main), roles = listOf(actor)),
+        "b" to World("b", "同名", places = listOf(WorldPresets.main), roles = listOf(actor.copy(id = "b"))))
     private var active = "a"
     private val store = object : WorldStore {
         override suspend fun read() = WorldBook(entries.values.toList(), active)

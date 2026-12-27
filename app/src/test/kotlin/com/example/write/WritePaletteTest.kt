@@ -1,6 +1,7 @@
 package com.example.write
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -23,19 +24,43 @@ class WritePaletteTest {
         assertTrue(contrast(day.outline, day.surface) >= 3.0)
     }
 
-    @Test fun selectionTintReferencesOldNightLavenderWithoutRecoloringText() {
+    @Test fun nightLavenderSelectionAndDaySelectionAreLegible() {
         val night = nightPalette
-        assertEquals(Color(0xFFCCBEF1), night.primary)
-        assertEquals(Color(0xFF3A3154), night.primaryContainer)
-        assertEquals(Color(0xFFF1EDF6), night.onSurface)
-        assertEquals(Color(0xFF171420), night.background)
-        assertEquals(Color(0xFF241F33), night.surface)
+        assertEquals(Color(0xFFCEA9FF), night.primary)
+        assertEquals(Color(0xFF39294F), night.primaryContainer)
+        assertEquals(Color(0xFFDDCFFF), night.onSurface)
+        assertEquals(Color(0xFF151020), night.background)
+        assertEquals(Color(0xFF21192F), night.surface)
         assertEquals(.65f, SelectedSurfaceOpacity, .001f)
         for (colors in listOf(daylightPalette, nightPalette)) {
             for (background in listOf(colors.surface, colors.background)) {
                 val tint = mix(colors.primaryContainer, background, SelectedSurfaceOpacity)
                 assertTrue(contrast(colors.primary, tint) >= 4.5)
             }
+        }
+    }
+
+    @Test fun nightTextInputBubbleMenuAndSelectionAllRetainContrast() {
+        val palette = nightPalette
+        val backgrounds = listOf(palette.background, palette.surface, palette.surfaceContainerLow,
+            palette.surfaceContainer, palette.surfaceContainerHigh, palette.surfaceContainerHighest, palette.surfaceBright)
+        for (background in backgrounds) {
+            assertTrue(contrast(palette.onSurface, background) >= 4.5)
+            assertTrue(contrast(palette.onSurfaceVariant, background) >= 4.5)
+            assertTrue(contrast(palette.primary, background) >= 4.5)
+            assertTrue(contrast(palette.outline, background) >= 3.0)
+        }
+        for (ink in listOf(palette.onSurface, palette.onPrimaryContainer, palette.onSurfaceVariant)) {
+            assertTrue(ink != Color.White && ink.blue > ink.red && ink.red > ink.green)
+        }
+        assertTrue(contrast(palette.onPrimaryContainer, palette.primaryContainer) >= 4.5)
+        assertTrue(contrast(palette.onSurfaceVariant, palette.primaryContainer) >= 4.5)
+        assertTrue(contrast(palette.onPrimary, palette.primary) >= 4.5)
+        // ContactScreen uses this actual interpolation for the night player bubble.
+        val contactMine = lerp(palette.primaryContainer, palette.primary, .23f)
+        assertTrue(contrast(palette.onPrimaryContainer, contactMine) >= 4.5)
+        for (ink in listOf(palette.onSurface, palette.onPrimaryContainer)) {
+            assertTrue(contrast(ink, nightSelectionColors.backgroundColor) >= 4.5)
         }
     }
 

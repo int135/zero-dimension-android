@@ -42,6 +42,99 @@ class ContactSqlTest {
         }
     }
 
+    @Test fun v28MigrationAndAtomicWithdrawalRemoveOnlySelectedPrivatePairsAndSourceRows() = fixture { db, store ->
+        // Synthetic old schema. No installed story/database or provider calls are used.
+        db.execSQL("ALTER TABLE copies ADD COLUMN player_role TEXT NOT NULL DEFAULT ''")
+        db.version = 28
+        CreativeStore.get(InstrumentationRegistry.getInstrumentation().targetContext).onUpgrade(db,28,29)
+        db.version = 29
+        val a = ContactKey("earth","star")
+        val b = ContactKey("earth","cloud")
+        val c = ContactKey("moon","rock")
+        fun insert(peer: ContactKey,id: String, text: String) {
+            store.accept(peer,store.prepare(peer,id),ContactTurn(id,text,"reply-"+text))
+        }
+        insert(a,"same","unique-deleted")
+        insert(a,"second","retained")
+        insert(b,"same","other-character")
+        insert(c,"same","other-copy")
+        store.draft(a,"do-not-delete")
+        val stale = store.prepare(a,"waiting")
+        val before = db.contactExchanges("earth")
+        assertEquals(3,before.size)
+        try { store.delete(a,setOf("same","missing")); fail("invalid selection accepted") }
+        catch(e: ApiError) { assertEquals(409,e.status) }
+        assertEquals(2,store.chat(a).turns.size)
+        val result=store.delete(a,setOf("same"))
+        assertEquals(listOf("second"),result.turns.map { it.id })
+        assertEquals("do-not-delete",result.draft)
+        assertEquals(1L,db.contactDeletionRevision("earth"))
+        assertEquals(0L,db.contactDeletionRevision("moon"))
+        assertEquals(listOf("same"),store.chat(b).turns.map { it.id })
+        assertEquals(listOf("same"),store.chat(c).turns.map { it.id })
+        assertFalse(db.contactExchanges("earth").any { "unique-deleted" in it.me || "unique-deleted" in it.them })
+        assertTrue(db.contactExchanges("earth",recipients=listOf("star")).all { it.me == "retained" })
+        assertEquals(4,db.queryList("SELECT seq FROM novel_material_order WHERE source=2 AND copy_id='earth'") { getLong(0) }.size)
+        assertEquals(2,db.queryList("SELECT seq FROM novel_material_order WHERE source=2 AND copy_id='moon'") { getLong(0) }.size)
+        try { store.prepare(a,"same"); fail("withdrawal recreated by retry") }
+        catch(e: ApiError) { assertEquals(409,e.status) }
+        try { store.accept(a,stale,ContactTurn("waiting","old pending","stale reply")); fail("stale earlier-history snapshot accepted") }
+        catch(e: ApiError) { assertEquals(409,e.status) }
+        assertFalse(privateMessages(store.prepare(a,"new"),"next").any { it.text.contains("unique-deleted") })
+        store.delete(a,setOf("second"))
+        assertEquals(ContactChat(emptyList(),"do-not-delete"),store.chat(a))
+        assertEquals(2L,db.contactDeletionRevision("earth"))
+        assertEquals(4,db.queryList("SELECT id FROM messages") { getLong(0) }.size)
+        assertEquals(listOf("保留旧稿"),db.queryList("SELECT body FROM novel_chapters") { getString(0) })
+        assertTrue(db.queryList("PRAGMA foreign_key_check") { getString(0) }.isEmpty())
+    }
+
+    @Test fun withdrawalSurvivesDatabaseReopenAndInvalidatesOnlyContactDerivedContinuation() = kotlinx.coroutines.runBlocking {
+        val base=InstrumentationRegistry.getInstrumentation().targetContext
+        val dir=java.io.File(base.cacheDir,"withdraw-fixture-"+java.util.UUID.randomUUID()).also { check(it.mkdir()) }
+        val context=object : android.content.ContextWrapper(base) {
+            override fun getNoBackupFilesDir()=dir
+            override fun getApplicationContext(): android.content.Context=this
+        }
+        val ctor=CreativeStore::class.java.getDeclaredConstructor(android.content.Context::class.java).apply { isAccessible=true }
+        var first: CreativeStore? = null
+        var second: CreativeStore? = null
+        try {
+            val store=ctor.newInstance(context).also { first=it }
+            val copy=store.copies().first().id
+            val role=requireNotNull(store.saveCharacter(copy,null,"虚构角色","身份")).id
+            val peer=ContactKey(copy,role)
+            val db=ContactDatabase(store)
+            db.accept(peer,db.prepare(peer,"old"),ContactTurn("old","仅测试的独特原话","仅测试的对应答复"))
+            val saved=store.contactRevision(copy)
+            val withMail=com.example.ourworld.feature.ai.StorySource(copy,null,null,0L,0L,
+                "背景\n"+contactEvidence(store.writableDatabase.contactExchanges(copy),"独特原话",600),saved)
+            assertTrue(withMail.usesContactEvidence)
+            val withNoMail=withMail.copy(facts="无私聊的剧情")
+            val old=com.example.ourworld.feature.ai.StoryDraft("",1000,source=withMail)
+            val unrelated=com.example.ourworld.feature.ai.StoryDraft("",1000,source=withNoMail)
+            store.saveOneLineDraft(copy,"with",old)
+            store.saveOneLineDraft(copy,"without",unrelated)
+            db.delete(peer,setOf("old"))
+            try { store.saveOneLineDraft(copy,"with",old); fail("stale draft restored") }
+            catch (_: com.example.ourworld.feature.ai.StoryIssue) {}
+            store.saveOneLineDraft(copy,"without",unrelated)
+            assertEquals(unrelated,store.oneLineDraft(copy,"without"))
+            store.close(); first=null
+            val reopened=ctor.newInstance(context).also { second=it }
+            val fresh=ContactDatabase(reopened)
+            assertEquals(ContactChat(emptyList(),""),fresh.chat(peer))
+            assertTrue(reopened.writableDatabase.contactExchanges(copy).isEmpty())
+            assertEquals(saved+1,reopened.contactRevision(copy))
+            try { fresh.prepare(peer,"old"); fail("old ID resurrected") }
+            catch(e: ApiError) { assertEquals(409,e.status) }
+        } finally {
+            first?.close(); second?.close()
+            // Only this UUID-named fixture lives here.
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun migrationCreatesEmptyDmsWithoutChangingExistingManuscriptsAndRestrictsMembership() = fixture { db, store ->
         assertEquals(22,db.version)
         assertEquals(listOf("保留旧稿"),db.queryList("SELECT body FROM novel_chapters") { getString(0) })

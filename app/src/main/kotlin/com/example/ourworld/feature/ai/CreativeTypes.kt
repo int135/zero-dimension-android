@@ -8,6 +8,8 @@ internal data class AiMessage(
     val id: Long? = null,
     val inputId: Long? = null,
     val complete: Boolean = true,
+    // UI-only provenance. Unknown legacy rows are left as literal text.
+    val splitInput: Boolean? = null,
 )
 internal data class AiOverview(val ready: Boolean, val threads: List<AiThread>)
 

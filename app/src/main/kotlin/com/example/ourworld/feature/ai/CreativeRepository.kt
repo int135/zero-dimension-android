@@ -56,6 +56,8 @@ internal class CreativeRepository(
 
     val online get() = model.online
     val copyName get() = copy.name
+    suspend fun playerRole() = store.playerRole(copy.id)
+    suspend fun savePlayerRole(card: PlayerRoleCard) = store.savePlayerRole(copy.id, card)
     suspend fun writingSettings() = store.writingSettings(copy.id)
     suspend fun saveWriting(style: Boolean, text: String) = store.saveWriting(copy.id, style, text)
     suspend fun importCast(roles: List<CastDraft>) = store.importCast(copy.id, roles)
@@ -118,8 +120,11 @@ internal class CreativeRepository(
         }.joinToString("\n")
         val early = if (boundary != null) "" else thread?.let { store.checkpoint(copy.id, it).text }.orEmpty()
         val scale = if (online) 2 else 1
+        val contactRevision = store.contactRevision(copy.id)
         val contacts = if (boundary != null) "" else contactEvidence(store.creativeContactExchanges(copy.id, thread,
             cards.mentionedIds(direction)), direction, 400 * scale)
+        if (contacts.isNotBlank() && store.contactRevision(copy.id) != contactRevision)
+            throw StoryIssue("私聊历史已变化，请重新续写。")
         val cast = creativeCharacterContext(cards, direction, nearby, 850 * scale, state.isNotBlank())
         val interaction = if (memoryEnabled && boundary == null) recentCharacterInteractionContext(cards, direction, thread, copy.recall, nearby, 180 * scale) else ""
         val facts = buildString {
@@ -143,10 +148,12 @@ internal class CreativeRepository(
             }
         }.trim()
         if (facts.isEmpty()) throw StoryIssue("这个副本还没有前文或设定。先写一点剧情或添加角色，再来续写。")
-        return StorySource(copy.id, thread, chapter?.id, chapter?.revision ?: 0L, store.storyTail(copy.id, thread), facts)
+        return StorySource(copy.id, thread, chapter?.id, chapter?.revision ?: 0L, store.storyTail(copy.id, thread), facts, if (contacts.isBlank()) 0 else contactRevision)
     }
 
     suspend fun checkContinuation(story: StoryDraft, thread: String?) {
+        if (story.source?.let { it.usesContactEvidence && it.contactRevision != store.contactRevision(copy.id) } == true)
+            throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
         if (story.source != continuationSource(thread, story.seed))
             throw StoryIssue("原章、会话或设定已变化。这份预览已保留，请回到原位置或重新续写。")
     }
@@ -374,7 +381,8 @@ internal class CreativeRepository(
         keepDraft: Boolean = false,
         onStateProblem: (String) -> Unit = {},
     ) = flow<JSONObject> {
-        val instructions = prompt()
+        val playerRole = playerRole()
+        val instructions = prompt().withPlayerRole(playerRole)
         // 关闭时按普通创作对话发送，角色设定与章节记忆仍照常使用。
         val cycle = store.memoryCycle(copy.id)
         // 重开后全局概要、跨会话检索、旧摘要和私信都可能包含上个周期的角色状态。
@@ -399,7 +407,7 @@ internal class CreativeRepository(
         val respondent = if (novel) addressedSpeaker(cards, input) else null
         val turn = creativeStudioTurn(text, input, interactiveContinuation).copy(
             narration = if (novel && !recallQuestion) novelDirection(cards, input, respondent) else "")
-        val guidanceCost = listOf(turn.guidance, turn.narration).filter { it.isNotEmpty() }.sumOf(::estimateCreativeTokens)
+        val guidanceCost = listOf(turn.guidance, turn.narration, if (recallQuestion) "" else DEFAULT_PROSE_LAYOUT).filter { it.isNotEmpty() }.sumOf(::estimateCreativeTokens)
         requireChatStorage(text)
         // 在线正文由应用解析角色状态，不启用服务端 JSON 过滤，也不因记忆开关缩减正文预算。
         val freeform = (online || writable == null) && !keepDraft
@@ -542,8 +550,8 @@ internal class CreativeRepository(
             }
         }
         val plan = if (inquiry != null) {
-            val guide = inquiry + (if (novel) "只给出一句可直接放进角色引号中的台词，省略姓名标签、旁白和外层引号。\n" else "") + if (online) "只返回角色的回答正文。" else """只输出 {"reply":"角色回答","stateChanges":[]}。"""
-            packCreativeTurn("", guide, turn.content, emptyList(), CreativeCheckpoint(), emptyList(), "", inputBudget)
+            val guide = inquiry + "只给出一句可直接放进角色引号中的台词，省略姓名标签、旁白和外层引号。\n" + if (online) "只返回角色的回答正文。" else """只输出 {"reply":"角色回答","stateChanges":[]}。"""
+            packCreativeTurn("", guide.withPlayerRole(playerRole), turn.content, emptyList(), CreativeCheckpoint(), emptyList(), "", inputBudget)
         } else withContext(Dispatchers.Default) {
             packCreativeChatTurn(before, ruleContext, endingContext, turn, statePrompt,
                 uncompressed, checkpoint, candidatesForPrompt, keywordText, inputBudget)
@@ -565,7 +573,7 @@ internal class CreativeRepository(
         val parser = if (state == null) null else StateResponseParser(online = online)
         val leading = StringBuilder()
         val narration = if (novel && !recallQuestion) NovelProse(respondent) else null
-        val shortAnswer = if (novel && recallQuestion) StringBuilder() else null
+        val shortAnswer = if (recallQuestion) StringBuilder() else null
 
         suspend fun appendReply(incoming: String) {
             if (incoming.isEmpty()) return

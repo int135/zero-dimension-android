@@ -59,6 +59,45 @@ internal fun migrateWorldConversations(db: SQLiteDatabase) {
     }
 }
 
+/**
+ * v30: retire only unequivocally untouched auto-generated "main" placeholder.
+ * Old records lack creation provenance; any explicit selection, roster, custom title,
+ * visit/rewind, scene memory, note, or adjacent persisted plot evidence keeps the scene.
+ * No user messages, chapters, drafts or copy settings are erased.
+ */
+internal fun removeUnusedDefaultWorldScenes(db: SQLiteDatabase) {
+    val main = WorldPresets.main
+    val legacyId = sceneDefaultId(main)
+    data class Candidate(val copy: String, val places: List<String>, val current: String)
+    val candidates = db.queryList("""SELECT copy_id,places,place,casts,selected_conversations,goal,notes
+        FROM scene_settings""") {
+        val configured = JSONArray(getString(1)).strings()
+        val casts = decodeCasts(getString(3))
+        val selected = JSONObject(getString(4))
+        if (main !in configured || main in casts || selected.has(main) ||
+            getString(5).isNotBlank() || getString(6).isNotBlank()) null
+        else Candidate(getString(0),configured,getString(2))
+    }.filterNotNull()
+    for ((copy, places, current) in candidates) {
+        val key = arrayOf(copy,main)
+        val sessions = db.queryList("""SELECT id,title,role_ids,created_tick,memory_cycle
+            FROM scene_conversations WHERE copy_id=? AND place=?""", key) {
+            getString(0) == legacyId && getString(1) == "会话 1" &&
+                isNull(2) && getLong(3) == 0L && getLong(4) == 0L
+        }
+        if (sessions.singleOrNull() != true) continue
+        val events = db.queryList("SELECT 1 FROM scene_events WHERE copy_id=? AND place=? LIMIT 1", key) { 1 }
+        val plot = db.queryList("SELECT 1 FROM plot_turn WHERE copy_id=? AND kind=1 AND scope=? LIMIT 1",
+            arrayOf(copy,legacyId)) { 1 }
+        if (events.isNotEmpty() || plot.isNotEmpty()) continue
+        val kept = places.filterNot { it == main }
+        check(db.delete("scene_conversations", "copy_id=? AND place=? AND id=?", key + legacyId) == 1)
+        check(db.update("scene_settings",values("places" to JSONArray(kept).toString(),
+            "place" to if (current == main) kept.firstOrNull().orEmpty() else current),
+            "copy_id=?",arrayOf(copy)) == 1)
+    }
+}
+
 /** Materialize former virtual initial sessions once; post-migration there is no fallback in storage. */
 internal fun prepareWorldHardDeletion(db: SQLiteDatabase) {
     db.execSQL("ALTER TABLE scene_settings ADD COLUMN event_high_water INTEGER NOT NULL DEFAULT 0")

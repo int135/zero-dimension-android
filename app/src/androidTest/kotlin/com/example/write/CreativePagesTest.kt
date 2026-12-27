@@ -36,9 +36,12 @@ class CreativePagesTest {
             node("creative.tab.CREATIVE_CONFIG").assertDoesNotExist()
             node("creative.tab.NOVEL").assertDoesNotExist()
             compose.onNodeWithContentDescription("切换到小说章节").assertDoesNotExist()
-            listOf("角色聊天", "AI 创作", "多人场景").forEach { label ->
+            listOf("聊天", "主线", "场景").forEach { label ->
                 compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("creative.tabs"))).assertDoesNotExist()
                 compose.onNodeWithContentDescription("切换到$label").assertIsDisplayed()
+            }
+            listOf("角色聊天", "AI 创作", "多人场景").forEach { old ->
+                compose.onNodeWithContentDescription("切换到$old").assertDoesNotExist()
             }
             // 顶栏选择副本，输入栏只留角色记忆和更多菜单等会话工具。
             node("creative.one-line").assertDoesNotExist()
@@ -110,7 +113,7 @@ class CreativePagesTest {
             drag(.35f,.80f)
             node("write-drawer-tools").assertIsDisplayed()
             compose.onNode(hasText("小说章节") and hasAnyAncestor(hasTestTag("write-drawer"))).assertDoesNotExist()
-            compose.onNode(hasText("角色聊天") and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
+            compose.onNode(hasText("聊天") and hasAnyAncestor(hasTestTag("write-drawer"))).performClick()
             active("CONTACTS")
             node("creative.tab.STUDIO").performClick()
             active("STUDIO")

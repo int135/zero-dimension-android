@@ -42,6 +42,13 @@ class CreativeNarrationTest {
         assertEquals("", prose.finish())
     }
 
+    @Test fun paragraphBreaksAndQuotedSpeechSurviveTinyStreamChunks() {
+        val prose = NovelProse("林安")
+        val source = "林安指着牌上的“西门”。\n\n“你从哪边来？”\n\n林安然走向你。"
+        val output = source.map { prose.accept(it.toString()) }.joinToString("") + prose.finish()
+        assertEquals(source.replace("走向你", "走向我"), output)
+    }
+
     @Test fun uncertainSubjectGroupAndDirectSpeechArePreserved() {
         val prose = NovelProse(null)
         val raw = "我看着你。你们两人你追我赶。林安说：你是我的朋友。林安然笑着望向你"
@@ -50,7 +57,8 @@ class CreativeNarrationTest {
     }
 
     @Test fun compactAnswerIsAttributedOnce() {
-        val line = "林安答道：“我穿着灰毛衣。”"
+        val line = "林安答道：\n\n“我穿着灰毛衣。”"
+        assertEquals(line, namedAnswer("林安", "林安答道：“我穿着灰毛衣。”"))
         assertEquals(line, namedAnswer("林安", "林安：“我穿着灰毛衣。”"))
         assertEquals(line, namedAnswer("林安", line))
         assertEquals("", namedAnswer("林安", "  "))

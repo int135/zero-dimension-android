@@ -24,6 +24,7 @@ internal interface InboxPort {
     suspend fun open(peer: Peer): ContactChat
     suspend fun draft(peer: Peer, text: String)
     suspend fun send(peer: Peer, text: String, requestId: String): ContactChat
+    suspend fun delete(peer: Peer, requestIds: Set<String>): ContactChat
 }
 
 internal class ContactMailbox(app: Application) : AndroidViewModel(app) {
@@ -38,6 +39,7 @@ internal class ContactMailbox(app: Application) : AndroidViewModel(app) {
         override suspend fun draft(peer: Peer, text: String) { repository.saveDraft(peer.copy, peer.role, text) }
         override suspend fun send(peer: Peer, text: String, requestId: String) =
             repository.send(peer.copy, peer.role, text, requestId)
+        override suspend fun delete(peer: Peer, requestIds: Set<String>) = repository.delete(peer.copy, peer.role, requestIds)
     }
     private val threads = mutableMapOf<Peer, PrivateThread>()
     fun thread(peer: Peer): PrivateThread {
@@ -54,6 +56,7 @@ internal class PrivateThread(private val peer: Peer, private val port: InboxPort
     var ready by mutableStateOf(false); private set
     var loading by mutableStateOf(false); private set
     var sending by mutableStateOf(false); private set
+    var deleting by mutableStateOf(false); private set
     var draft by mutableStateOf(""); private set
     var issue by mutableStateOf<String?>(null); private set
     var sendError by mutableStateOf(false); private set
@@ -61,10 +64,10 @@ internal class PrivateThread(private val peer: Peer, private val port: InboxPort
     private var draftSave: Job? = null
     private var delivery: Job? = null
     private var attempt: Pair<String, String>? = null
-    val evictable: Boolean get() = !loading && !sending && draftSave?.isActive != true && saved == draft && attempt == null
+    val evictable: Boolean get() = !loading && !sending && !deleting && draftSave?.isActive != true && saved == draft && attempt == null
 
     fun open() {
-        if (loading || sending || (ready && (saved != draft || attempt != null))) return
+        if (loading || sending || deleting || (ready && (saved != draft || attempt != null))) return
         loading = true; issue = null; sendError = false
         scope.launch {
             try {
@@ -78,7 +81,7 @@ internal class PrivateThread(private val peer: Peer, private val port: InboxPort
     }
 
     fun edit(value: String) {
-        if (!ready || loading || sending || draft == value) return
+        if (!ready || loading || sending || deleting || draft == value) return
         draft = value; issue = null; sendError = false; attempt = null
         if (draftSave?.isActive == true) return
         draftSave = scope.launch {
@@ -95,7 +98,7 @@ internal class PrivateThread(private val peer: Peer, private val port: InboxPort
     }
 
     fun send() {
-        if (!ready || loading || sending || draft.isBlank()) return
+        if (!ready || loading || sending || deleting || draft.isBlank()) return
         val text = draft
         val id = attempt?.takeIf { it.first == text }?.second ?: UUID.randomUUID().toString()
         attempt = text to id; sending = true; issue = null; sendError = false
@@ -114,6 +117,25 @@ internal class PrivateThread(private val peer: Peer, private val port: InboxPort
                 issue = (e as? com.example.ourworld.core.data.ApiError)?.message
                     ?: "消息未能送达，请检查设置里的 AI 模型后重试。"
             } finally { sending = false }
+        }
+    }
+
+    fun delete(requestIds: Set<String>) {
+        if (!ready || loading || sending || deleting || requestIds.isEmpty()) return
+        deleting = true; issue = null; sendError = false
+        scope.launch {
+            try {
+                draftSave?.join()
+                val unsaved = draft.takeIf { it != saved }
+                val snapshot = port.delete(peer, requestIds)
+                turns = snapshot.turns
+                saved = snapshot.draft
+                draft = unsaved ?: saved
+                attempt = null
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                issue = (e as? com.example.ourworld.core.data.ApiError)?.message ?: "撤回失败，历史记录未更新，请重试。"
+            } finally { deleting = false }
         }
     }
 

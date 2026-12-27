@@ -48,14 +48,15 @@ internal fun decodeStory(payload: String): StoryDraft {
 
 /** Immutable same-copy excerpts, pinned when the author starts; never a generated plan. */
 internal data class StorySource(val copyId: String, val thread: String?, val chapter: Long?,
-    val revision: Long, val tailId: Long, val facts: String) {
+    val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0) {
     init { require(copyId.isNotBlank() && facts.isNotBlank() && facts.length <= 45_000) }
+    val usesContactEvidence get() = "\n同副本私信摘录（" in facts || facts.startsWith("同副本私信摘录（")
     fun json() = JSONObject().put("copy", copyId).put("thread", thread ?: JSONObject.NULL)
-        .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts)
+        .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts).put("contactRevision", contactRevision)
     companion object {
         fun decode(j: JSONObject) = StorySource(j.getString("copy"),
             if (j.isNull("thread")) null else j.getString("thread"), if (j.isNull("chapter")) null else j.getLong("chapter"),
-            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"))
+            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L))
     }
 }
 
@@ -130,7 +131,7 @@ internal class OneLineWriter(
             val final = left <= step + step / 4
             val wanted = if (final) left else minOf(step, left / 2)
             val turn = StoryPrompt(
-                "接着原作最后发生的情节写小说正文。保留作者的角色、关系、视角和已有事实。一句话只指接下来的走向，不是新故事。不要复述前文、重新列提纲或强行完结故事。",
+                "接着原作最后发生的情节写小说正文。保留作者的角色、关系和已有事实。一句话只指接下来的走向，不是新故事。不要复述前文、重新列提纲或强行完结故事。\n$DEFAULT_PROSE_LAYOUT",
                 buildString {
                     appendLine(source.facts)
                     if (current.seed.isNotBlank()) appendLine("作者给接下来的方向：${current.seed}")

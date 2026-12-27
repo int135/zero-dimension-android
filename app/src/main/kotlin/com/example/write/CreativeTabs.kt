@@ -18,9 +18,9 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
 private val tabIcons = mapOf(
-    Page.CONTACTS to ("角色聊天" to R.drawable.ic_role_contacts),
-    Page.STUDIO to ("AI 创作" to R.drawable.ic_ai_idea_bulb),
-    Page.WORLD to ("多人场景" to R.drawable.ic_world),
+    Page.CONTACTS to ("聊天" to R.drawable.ic_role_contacts),
+    Page.STUDIO to ("主线" to R.drawable.ic_mainline_page),
+    Page.WORLD to ("场景" to R.drawable.ic_world),
 )
 internal class CreativeNav(val page: Page, val menu: () -> Unit, val select: (Page) -> Unit, val chapters: (() -> Unit)? = null)
 internal val LocalCreativeNav = compositionLocalOf<CreativeNav?> { null }

@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Open storybook, slightly bowed pages, a shared spine and a slim lower cover. -->
+    <path android:pathData="M12,6.2 C9.8,4 7,3.35 4.3,4.15 V16.6 C7.1,15.8 9.95,16.4 12,18.65 C14.05,16.4 16.9,15.8 19.7,16.6 V4.15 C17,3.35 14.2,4 12,6.2 Z M12,6.2 V18.65 M2,7.1 V19.4 C5.75,18.4 9.2,19 12,21 C14.8,19 18.25,18.4 22,19.4 V7.1 M6.55,8.7 Q8.35,8.45 9.7,9.45 M14.3,9.45 Q15.65,8.45 17.45,8.7"
+        android:fillColor="@android:color/transparent" android:strokeColor="#FF000000"
+        android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

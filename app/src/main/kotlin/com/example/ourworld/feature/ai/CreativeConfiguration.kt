@@ -78,7 +78,7 @@ internal fun CreativeConfigScreen(page: Page, onOpenMenu: () -> Unit, onBack: ()
             else WritingFields(editor, repo, style)
         } else if (copies != null && loadError == null) {
             Text("还没有创作副本")
-            if (nav != null) TextButton(onClick = { nav.select(Page.STUDIO) }) { Text("前往 AI 创作") }
+            if (nav != null) TextButton(onClick = { nav.select(Page.STUDIO) }) { Text("前往主线") }
         }
     }
     if (picking) AlertDialog(

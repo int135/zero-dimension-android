@@ -1,6 +1,8 @@
 package com.example.write
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -56,40 +58,44 @@ internal val daylightPalette = lightColorScheme(
 // The original app highlights a selected branch with a colored label over a soft tint.
 internal const val SelectedSurfaceOpacity = .65f
 
-// Keep the original OurWorld purple background, surface, and lavender accent.
+// Night reading palette: deep plum surfaces and unmistakably lavender text, with clearer edges.
 internal val nightPalette = darkColorScheme(
-    primary = Color(0xFFCCBEF1),
-    onPrimary = Color(0xFF171420),
-    primaryContainer = Color(0xFF3A3154),
-    onPrimaryContainer = Color(0xFFF1E9FF),
+    primary = Color(0xFFCEA9FF),
+    onPrimary = Color(0xFF1C102E),
+    primaryContainer = Color(0xFF39294F),
+    onPrimaryContainer = Color(0xFFE6D7FF),
     secondary = Color(0xFFD1C3E5),
     onSecondary = Color(0xFF281F37),
-    secondaryContainer = Color(0xFF3A3154),
-    onSecondaryContainer = Color(0xFFF1E9FF),
+    secondaryContainer = Color(0xFF39294F),
+    onSecondaryContainer = Color(0xFFE6D7FF),
     tertiary = Color(0xFFEBC1E3),
     onTertiary = Color(0xFF422742),
     tertiaryContainer = Color(0xFF593A57),
     onTertiaryContainer = Color(0xFFFFE2F6),
-    background = Color(0xFF171420),
-    onBackground = Color(0xFFF1EDF6),
-    surface = Color(0xFF241F33),
-    onSurface = Color(0xFFF1EDF6),
-    surfaceVariant = Color(0xFF3F354E),
-    onSurfaceVariant = Color(0xFFC3BAD0),
-    surfaceContainerLowest = Color(0xFF13111C),
-    surfaceContainerLow = Color(0xFF211C2F),
-    surfaceContainer = Color(0xFF282237),
-    surfaceContainerHigh = Color(0xFF312940),
-    surfaceContainerHighest = Color(0xFF3A3150),
-    outline = Color(0xFFA096B0),
-    outlineVariant = Color(0xFF554B65),
-    surfaceDim = Color(0xFF191524),
-    surfaceBright = Color(0xFF423751),
-    surfaceTint = Color(0xFFCCBEF1),
+    background = Color(0xFF151020),
+    onBackground = Color(0xFFDDCFFF),
+    surface = Color(0xFF21192F),
+    onSurface = Color(0xFFDDCFFF),
+    surfaceVariant = Color(0xFF392D4C),
+    onSurfaceVariant = Color(0xFFC6B5E9),
+    surfaceContainerLowest = Color(0xFF110D1A),
+    surfaceContainerLow = Color(0xFF1C1629),
+    surfaceContainer = Color(0xFF291F38),
+    surfaceContainerHigh = Color(0xFF30243F),
+    surfaceContainerHighest = Color(0xFF3D3154),
+    outline = Color(0xFFA48AC8),
+    outlineVariant = Color(0xFF8C79AB),
+    surfaceDim = Color(0xFF191324),
+    surfaceBright = Color(0xFF423253),
+    surfaceTint = Color(0xFFCEA9FF),
     inverseSurface = Color(0xFFEEE7F6),
     inverseOnSurface = Color(0xFF2C233A),
     inversePrimary = Color(0xFF625184),
 )
+
+// A controlled purple selection keeps lavender ink readable on both plain prose and filled chat bubbles.
+internal val nightSelectionColors = TextSelectionColors(handleColor = nightPalette.primary,
+    backgroundColor = Color(0xFF65489A))
 
 internal val LocalWriteDarkTheme = compositionLocalOf { false }
 
@@ -106,6 +112,9 @@ internal fun WriteTheme(
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(LocalWriteDarkTheme provides dark, LocalWriteBodySize provides bodySize) {
-        MaterialTheme(colorScheme = if (dark) nightPalette else daylightPalette, content = content)
+        MaterialTheme(colorScheme = if (dark) nightPalette else daylightPalette) {
+            val selection = if (dark) nightSelectionColors else LocalTextSelectionColors.current
+            CompositionLocalProvider(LocalTextSelectionColors provides selection, content = content)
+        }
     }
 }

@@ -11,6 +11,8 @@ import com.example.ourworld.feature.ai.state.StateSchema
 import com.example.ourworld.feature.ai.state.StateStore
 import com.example.ourworld.feature.ai.state.StateWrite
 import com.example.write.contacts.createContactTables
+import com.example.write.contacts.createContactDeletionTables
+import com.example.write.contacts.contactDeletionRevision
 import com.example.write.novel.createNovelTables
 import com.example.write.novel.migrateNovelMaterials
 import com.example.write.novel.recordCreativeNovelTurn
@@ -18,6 +20,7 @@ import com.example.write.world.createConversationTables
 import com.example.write.world.prepareWorldHardDeletion
 import com.example.write.world.createWorldTables
 import com.example.write.world.migrateWorldConversations
+import com.example.write.world.removeUnusedDefaultWorldScenes
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +50,7 @@ private data class CreativeRollbackInput(val body: String, val split: Boolean?)
 
 // 创作记录与原助手分库，副本是所有会话读写和检索的边界。
 internal class CreativeStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 27,
+    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 30,
 ) {
     private val app = context.applicationContext
     val plotSync by lazy { SharedPlotSync({ writableDatabase }) { batch ->
@@ -72,6 +75,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.execSQL(
             """CREATE TABLE copies(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', writing_style TEXT NOT NULL DEFAULT '',
+                player_role TEXT NOT NULL DEFAULT '',
                 recall INTEGER NOT NULL DEFAULT 1, selected INTEGER NOT NULL DEFAULT 0,
                 editor_thread TEXT, draft TEXT NOT NULL DEFAULT '',
                 next_thread_number INTEGER NOT NULL DEFAULT 0,
@@ -111,6 +115,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         createNovelTables(db)
         prepareWorldHardDeletion(db)
         createContactTables(db)
+        createContactDeletionTables(db)
         createSharedPlot(db)
         createMemoryCycles(db)
         createMemoryBoundary(db)
@@ -118,7 +123,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1 until newVersion && newVersion in 22..27) { "创作数据库缺少对应迁移" }
+        check(oldVersion in 1 until newVersion && newVersion in 22..30) { "创作数据库缺少对应迁移" }
         if (oldVersion < 2) migrateDirectory(db)
         if (oldVersion < 3) {
             // 保留原普通草稿，已有副本升级时以普通输入打开。
@@ -172,6 +177,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if (newVersion >= 26 && oldVersion < 26) createMemoryBoundary(db)
         // 旧版共用文本原样留在世界栏，避免按关键词拆分误删用户设定。
         if (newVersion >= 27 && oldVersion < 27) db.execSQL("ALTER TABLE copies ADD COLUMN writing_style TEXT NOT NULL DEFAULT ''")
+        if (newVersion >= 28 && oldVersion < 28) db.execSQL("ALTER TABLE copies ADD COLUMN player_role TEXT NOT NULL DEFAULT ''")
+        if (newVersion >= 29 && oldVersion < 29) createContactDeletionTables(db)
+        if (newVersion >= 30 && oldVersion < 30) removeUnusedDefaultWorldScenes(db)
     }
 
     // 使用自增消息编号而非时间。撤回、重启或切换会话都不会让旧记录重新进入新周期。
@@ -214,6 +222,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         check(db.update("copies", values("auto_overview" to if (enabled) 1 else 0), "id=?", arrayOf(copy)) == 1)
     }
 
+    suspend fun contactRevision(copy: String) = read { db -> db.contactDeletionRevision(copy) }
+
     suspend fun oneLineDraft(copy: String, scope: String): StoryDraft? = read { db ->
         db.queryList("SELECT payload FROM continuation_drafts WHERE copy_id=? AND scope=?", arrayOf(copy, scope)) {
             decodeStory(getString(0))
@@ -223,11 +233,13 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun saveOneLineDraft(copy: String, scope: String, story: StoryDraft) = write { db ->
-        checkNotNull(story.source).also { check(it.copyId == copy) }
-        db.execSQL(
-            "INSERT OR REPLACE INTO continuation_drafts(copy_id,scope,payload) VALUES(?,?,?)",
-            arrayOf(copy, scope, encodeStory(story)),
-        )
+        val source = checkNotNull(story.source).also { check(it.copyId == copy) }
+        db.transaction {
+            if (source.usesContactEvidence && source.contactRevision != contactDeletionRevision(copy))
+                throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
+            execSQL("INSERT OR REPLACE INTO continuation_drafts(copy_id,scope,payload) VALUES(?,?,?)",
+                arrayOf(copy, scope, encodeStory(story)))
+        }
     }
 
     suspend fun clearOneLineDraft(copy: String, scope: String, legacy: Boolean) = write { db ->
@@ -251,6 +263,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             val payload = queryList("SELECT payload FROM continuation_drafts WHERE copy_id=? AND scope=?", arrayOf(copy, scope)) {
                 getString(0)
             }.singleOrNull()
+            if (source.usesContactEvidence && source.contactRevision != contactDeletionRevision(copy))
+                throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
             if (payload == null || decodeStory(payload) != story || tail(copy, source.thread) != source.tailId)
                 throw StoryIssue("会话已经变化，未写入；续写预览仍保留。")
             val id = source.thread ?: UUID.randomUUID().toString().also { newId ->
@@ -481,6 +495,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         }
         Unit
     }
+
+    suspend fun playerRole(copy: String) = read { db -> db.playerRoleFor(copy) }
+    suspend fun savePlayerRole(copy: String, card: PlayerRoleCard) = write { db -> db.writePlayerRole(copy, card) }
 
     suspend fun writingSettings(copy: String) = read { db -> db.settingsForCopy(copy) }
 
@@ -872,10 +889,11 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             """SELECT m.role,m.body,s.problem,m.id,
                       CASE WHEN m.role='assistant' THEN COALESCE(s.input_id,
                           (SELECT MAX(q.id) FROM messages q WHERE q.thread_id=m.thread_id AND q.role='user' AND q.id<m.id))
-                      END,m.complete FROM messages m JOIN threads t ON t.id=m.thread_id
+                      END,m.complete,m.input_split FROM messages m JOIN threads t ON t.id=m.thread_id
                LEFT JOIN creative_state_turns s ON s.reply_id=m.id
                WHERE t.copy_id=? AND t.id=? ORDER BY m.id""", arrayOf(copy, thread),
-        ) { AiMessage(getString(0), getString(1), getString(2), getLong(3), if (isNull(4)) null else getLong(4), getInt(5) != 0) }
+        ) { AiMessage(getString(0), getString(1), getString(2), getLong(3), if (isNull(4)) null else getLong(4), getInt(5) != 0,
+            splitInput = if (isNull(6)) null else getInt(6) != 0) }
     }
 
     suspend fun rollback(

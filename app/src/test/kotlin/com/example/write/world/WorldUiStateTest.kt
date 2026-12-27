@@ -55,7 +55,7 @@ class WorldUiStateTest {
     }
 
     @Test fun noPresetsAndSuggestedTitleUsesCurrentPlaceOnly() {
-        assertEquals(listOf(WorldPresets.main), WorldPresets.places)
+        assertEquals(emptyList<String>(), WorldPresets.places)
         assertEquals("会话 2", nextConversationName(school))
         assertEquals("会话 3", nextConversationName(school2))
         assertEquals("会话 2", nextConversationName(school2.copy(place = WorldPresets.main)))

@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.activeCreativeCopy
 import com.example.ourworld.feature.ai.CreativeStore
+import com.example.ourworld.feature.ai.playerRoleFor
 import com.example.ourworld.feature.ai.queryList
 import com.example.ourworld.feature.ai.values
 import com.example.write.novel.recordSceneNovelTurn
@@ -48,9 +49,10 @@ internal fun encodeTurn(turn: WorldTurn): String = JSONObject()
     .apply { if (turn.roleStates.isNotEmpty()) put("roleStates", JSONObject(turn.roleStates)) }
     .apply { turn.plotReference?.let { put("plotReference",it) } }
     .apply { turn.splitInput?.let { put("splitInput", JSONObject().put("scene", it.scene).put("dialogue", it.dialogue)) } }
+    .apply { if (turn.replies.isEmpty() && turn.userText.isNotBlank()) put("withdrawnReplies", true) }
     .put("replies", JSONArray().apply {
         for (r in turn.replies) put(JSONObject().put("id", r.roleId).put("name", r.name)
-            .put("text", r.text).put("state", r.state))
+            .put("text", r.text).put("state", r.state).apply { r.materialPart?.let { put("part", it) } })
     }).toString()
 
 internal fun decodeTurn(value: String, event: WorldVisit, conversationId: String = sceneDefaultId(event.place)): WorldTurn {
@@ -65,7 +67,8 @@ internal fun decodeTurn(value: String, event: WorldVisit, conversationId: String
     return WorldTurn(json.getString("id"), event.place, json.getString("words"),
         List(replies.length()) { i ->
             val r = replies.getJSONObject(i)
-            WorldReply(r.getString("name"), r.getString("text"), r.getString("id"), r.getString("state"))
+            WorldReply(r.getString("name"), r.getString("text"), r.getString("id"), r.getString("state"),
+                if (r.has("part")) r.getInt("part") else null)
         }, event.tick, event.time, event.witnesses, conversationId, splitInput, json.opt("plotReference") as? String,
         json.optJSONObject("roleStates")?.let { states ->
             states.keys().asSequence().associateWith { states.getString(it) }
@@ -153,7 +156,8 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
             }
         }
         return base.copy(roles = cast, visits = visits, turns = turns, tick = tick, time = time,
-            savedConversations = conversations, mainline = store.mainlineContext(this, copy.id)).refreshMemories()
+            savedConversations = conversations, mainline = store.mainlineContext(this, copy.id),
+            playerRole = playerRoleFor(copy.id)).refreshMemories()
     }
 
     /** Role's own witnessed history; never export sibling scenes they did not attend. */
@@ -183,6 +187,18 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
             }
         }
         result.asReversed()
+    }
+
+    override fun recall(before: World, after: World, line: WorldLine) {
+        // The legacy chapter writer checks message IDs, which do not change when editing scene facts.
+        // Do not let an already-running chapter summary reinstall a pre-withdrawal mirror.
+        if (!store.storyMemoryLock.tryLock()) throw ApiError(409, "正在整理章节概要，请稍后重试撤回。")
+        try {
+            transaction {
+                if (readBook().active != before) throw ApiError(409, "记录已更改，请重新打开。")
+                retractWorldLine(before, after, line)
+            }
+        } finally { store.storyMemoryLock.unlock() }
     }
 
     override fun commit(before: World, after: World) = transaction {

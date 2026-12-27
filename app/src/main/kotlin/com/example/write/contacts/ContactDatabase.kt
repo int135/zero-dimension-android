@@ -5,6 +5,7 @@ import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.CreativeStore
 import com.example.ourworld.feature.ai.estimateCreativeTokens
 import com.example.ourworld.feature.ai.fitCreativeText
+import com.example.ourworld.feature.ai.playerRoleFor
 import com.example.ourworld.feature.ai.queryList
 import com.example.ourworld.feature.ai.values
 import org.json.JSONArray
@@ -29,6 +30,31 @@ internal fun createContactTables(db: SQLiteDatabase) {
     db.execSQL("""CREATE TRIGGER contact_material_cleanup AFTER DELETE ON contact_turns BEGIN
         DELETE FROM novel_material_order WHERE copy_id=OLD.copy_id AND source=2 AND origin_id=CAST(OLD.seq AS TEXT);
     END""")
+}
+
+// Persist only request IDs so a delivery retry cannot restore a withdrawn turn.
+internal fun createContactDeletionTables(db: SQLiteDatabase) {
+    db.execSQL("""CREATE TABLE contact_deleted_requests(
+        copy_id TEXT NOT NULL, character_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        PRIMARY KEY(copy_id,character_id,request_id),
+        FOREIGN KEY(copy_id,character_id) REFERENCES creative_characters(copy_id,id) ON DELETE CASCADE
+    )""")
+    db.execSQL("""CREATE TABLE contact_history_revision(
+        copy_id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL DEFAULT 0
+    )""")
+}
+
+internal fun SQLiteDatabase.contactDeletionRevision(copy: String): Long =
+    if (version < 29) 0L else queryList(
+        "SELECT revision FROM contact_history_revision WHERE copy_id=?", arrayOf(copy)
+    ) { getLong(0) }.singleOrNull() ?: 0L
+
+internal fun SQLiteDatabase.requireActiveContactRequest(key: ContactKey, request: String) {
+    if (version >= 29 && queryList(
+        "SELECT 1 FROM contact_deleted_requests WHERE copy_id=? AND character_id=? AND request_id=?",
+        arrayOf(key.copy, key.role, request)
+    ) { 1 }.isNotEmpty()) throw ApiError(409, "该回合已撤回，请重新编辑消息后发送。")
 }
 
 internal class ContactDatabase(
@@ -84,20 +110,23 @@ internal class ContactDatabase(
 
     override fun prepare(key: ContactKey, request: String) = tx {
         val role = identity(key)
+        requireActiveContactRequest(key, request)
         val existing = receipt(key, request)
         if (existing != null) ContactContext(role, emptyList(), "", existing)
-        else ContactContext(role, turns(key, true), overview(this, key.copy), null, recentCanon(key))
+        else ContactContext(role, turns(key, true), overview(this, key.copy), null, recentCanon(key), playerRoleFor(key.copy))
     }
 
     override fun accept(key: ContactKey, before: ContactContext, turn: ContactTurn) {
         tx {
             val current = identity(key)
+            requireActiveContactRequest(key, turn.id)
             val existing = receipt(key, turn.id)
             if (existing != null) {
                 if (existing.userText != turn.userText) throw ApiError(409, "消息已变更。")
                 return@tx
             }
-            if (current != before.identity || turns(key, true).lastOrNull()?.id != before.recent.lastOrNull()?.id)
+            if (current != before.identity || playerRoleFor(key.copy) != before.playerRole ||
+                turns(key, true) != before.recent)
                 throw ApiError(409, "角色或这段对话已更新，请重新发送。")
             val seq = insertOrThrow("contact_turns", null, values("copy_id" to key.copy, "character_id" to key.role,
                 "request_id" to turn.id, "role_name" to current.name, "user_text" to turn.userText, "reply" to turn.reply))
@@ -105,6 +134,26 @@ internal class ContactDatabase(
                 "source" to 2, "origin_id" to seq.toString(), "part" to part, "legacy" to 0))
             delete("contact_drafts", "copy_id=? AND character_id=? AND body=?", arrayOf(key.copy, key.role, turn.userText))
         }
+    }
+
+    override fun delete(key: ContactKey, requestIds: Set<String>): ContactChat = tx {
+        identity(key)
+        require(requestIds.isNotEmpty() && requestIds.none(String::isBlank))
+        // Any stale or foreign ID rolls back the entire selection.
+        for (batch in requestIds.chunked(350)) {
+            val filter = "copy_id=? AND character_id=? AND request_id IN (" + batch.joinToString(",") { "?" } + ")"
+            val args = key.args() + batch
+            val found = queryList("SELECT COUNT(*) FROM contact_turns WHERE $filter", args) { getInt(0) }.single()
+            if (found != batch.size) throw ApiError(409, "部分记录已变化，请重新打开历史记录。")
+            execSQL("INSERT INTO contact_deleted_requests(copy_id,character_id,request_id) SELECT copy_id,character_id,request_id FROM contact_turns WHERE $filter", args)
+            check(delete("contact_turns", filter, args) == batch.size)
+        }
+        // Existing cleanup trigger removes both source=2 ledger parts; published
+        // mainline/scene text, adopted chapters and other chats are not rewritten.
+        execSQL("INSERT OR IGNORE INTO contact_history_revision(copy_id,revision) VALUES(?,0)", arrayOf(key.copy))
+        execSQL("UPDATE contact_history_revision SET revision=revision+1 WHERE copy_id=?", arrayOf(key.copy))
+        ContactChat(turns(key, false), queryList("SELECT body FROM contact_drafts WHERE copy_id=? AND character_id=?",
+            key.args()) { getString(0) }.singleOrNull().orEmpty())
     }
 
     private fun <T> tx(action: SQLiteDatabase.() -> T): T {
@@ -133,7 +182,7 @@ private fun SQLiteDatabase.recentCanon(key: ContactKey): List<String> {
         val seen = (0 until witnesses.length()).any { witnesses.optString(it) == key.role }
         val obj = JSONObject(getString(3))
         val part = getInt(1)
-        val reply = if (part == 0) null else obj.optJSONArray("replies")?.optJSONObject(part-1)
+        val reply = if (part == 0) null else com.example.write.world.sceneReplyAtPart(obj, part)
         val line = if (!seen || obj.optString("id") != getString(4) || part > 0 && reply == null) ""
             else "场景/" + getString(2) + "/" + (reply?.optString("name") ?: "用户") + "：" +
                     (reply?.optString("text") ?: obj.optString("words"))

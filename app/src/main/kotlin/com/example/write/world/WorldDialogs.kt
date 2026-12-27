@@ -40,6 +40,7 @@ private val WorldPanel.label: String get() = when (this) {
     WorldPanel.NOTES -> "共同进度"
     WorldPanel.INVITE -> "在场角色"
     WorldPanel.TARGET -> "指定回应"
+    WorldPanel.RECALL_LINE -> "从记录中撤回"
     WorldPanel.REWIND -> "撤回此轮"
     WorldPanel.ROLES -> "角色设定"
     WorldPanel.EDIT_ROLE -> "编辑角色"
@@ -87,10 +88,11 @@ internal fun BoxScope.WorldOverlay(ui: WorldController, world: World?, scene: Wo
                 WorldPanel.PLACES -> if (world != null) WorldPickerList(ui, ::close) {
                     PanelRow("＋ 新建场景", ui, tag = "world.new-place") { ui.advancePanel(WorldPanel.NEW_PLACE) }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (world.places.isEmpty()) Text("暂无场景，可新建一个地点开始创作。", style = MaterialTheme.typography.bodyMedium)
                     world.places.forEach { place ->
                         PickerEntry(place, ui, selected = place == ui.address.place,
                             icon = R.drawable.ic_ai_delete, action = "删除场景：$place",
-                            showAction = place != WorldPresets.main, onAction = { ui.choosePlaceDeletion(world, place) },
+                            showAction = true, onAction = { ui.choosePlaceDeletion(world, place) },
                             onSelect = { ui.enter(world, place) })
                     }
                 }
@@ -138,6 +140,19 @@ internal fun BoxScope.WorldOverlay(ui: WorldController, world: World?, scene: Wo
                 WorldPanel.NOTES -> if (world != null) ProgressPanel(world, ui, ::close)
                 WorldPanel.INVITE -> if (chat != null) InvitePanel(chat, ui, ::close)
                 WorldPanel.TARGET -> if (chat != null) TargetPanel(chat, ui, ::close)
+                WorldPanel.RECALL_LINE -> ui.recallTarget?.let { (snapshot, line) ->
+                    val turn = snapshot.localTurns.single { it.tick == line.tick && it.id == line.turnId }
+                    val reply = turn.replies.singleOrNull { it.roleId == line.roleId }
+                    WorldPanelForm(ui, ::close, "确认撤回", ui::recallLine, destructive = true) {
+                        val message = if (line.roleId == null) {
+                            if (turn.replies.isEmpty()) "将从数据库删除你的这条消息。"
+                            else "将从数据库删除你的这条消息，以及本轮的 ${turn.replies.size} 条角色回复。"
+                        } else "将从数据库删除「${reply?.name}」的这条回复。"
+                        Text(message)
+                        Text((reply?.text ?: turn.userText).excerpt(100), style = MaterialTheme.typography.bodyMedium)
+                        Text("其他发言和已成章正文保留。受影响的概要会失效，本会话从这轮起的角色状态回到此前记录；不会向角色发送通知。")
+                    }
+                }
                 WorldPanel.REWIND -> if (chat != null) ui.rewindChoice?.let { RewindPanel(chat, it, ui, ::close) }
                 WorldPanel.ROLES -> if (world != null) WorldPickerList(ui, ::close) {
                     PanelRow("＋ 添加角色", ui) { ui.editRole(null) }

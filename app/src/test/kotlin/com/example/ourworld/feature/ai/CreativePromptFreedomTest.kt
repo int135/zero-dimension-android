@@ -24,21 +24,62 @@ class CreativePromptFreedomTest {
         assertTrue(plan.messages.dropLast(1).sumOf { estimateCreativeTokens(it.text) } <= INPUT_BUDGET)
     }
 
-    @Test fun noAuthorDirectionAddsNoSpeakerStyleOrLegacySpeakerHint() {
+    @Test fun defaultLayoutAddsNoSpeakerLabelsAndLeavesHistoryAlone() {
         val turn = CreativeTurnEnvelope("接着讲。", "")
         val messages = request("", turn).messages
-        assertEquals(creativeCharacterContext(roles, turn.content, history, 900, false), messages.single { it.role == "system" }.text)
+        assertEquals(creativeCharacterContext(roles, turn.content, history, 900, false) + "\n" + DEFAULT_PROSE_LAYOUT, messages.single { it.role == "system" }.text)
         assertEquals(old, messages.single { it.role == "assistant" }.text)
         assertEquals("接着讲。", messages.last().text)
     }
 
-    @Test fun conflictingAuthorStylesRemainVerbatimAndDoNotGainAnotherConvention() {
+    @Test fun explicitAuthorLayoutTakesPriorityOverDefaultLayout() {
         val turn = CreativeTurnEnvelope("写灯塔重逢。", "")
-        for (style in listOf("采用第一人称，不加发言人标签。", "用剧本格式，小蓝：台词。", "使用【角色名】标记每段直接引语。")) {
+        for (style in listOf("采用第一人称，不加发言人标签。", "用剧本格式，小蓝：台词。", "使用【角色名】标记每段直接引语。", "全篇使用第三人称视角。")) {
             val system = request(style, turn).messages.single { it.role == "system" }.text
             val cast = creativeCharacterContext(roles, turn.content, history, 900, false)
-            assertEquals(style + "\n" + cast, system)
+            assertEquals(style + "\n" + cast + "\n" + DEFAULT_PROSE_LAYOUT, system)
+            assertTrue("作者另有明确排版要求时从其要求" in system)
+            assertTrue("作者另有明确视角要求时从其要求" in system)
             assertTrue("小白" in system && "守灯人" in system)
+        }
+    }
+
+    @Test fun layoutIsScopedToProseForAnyCastAndKeptInsideTheStateProtocol() {
+        val turns = listOf(creativeStudioTurn("写雨。", null, false),
+            creativeStudioTurn("不用上传的显示文本", CreativeInput(true, "下起雨。", "你好。"), false),
+            creativeStudioTurn("接着写。", null, true))
+        for (turn in turns) for (count in 0..2) for (state in listOf("", "只输出含 reply 和 stateChanges 的 JSON。")) {
+            val cards = roles.take(count)
+            val cast = creativeCharacterContext(cards, turn.content, emptyList(), 400, state.isNotBlank())
+            val active = turn.copy(narration = if (turn.guidance.isNotEmpty()) novelDirection(cards, null, null) else "")
+            val packed = packCreativeChatTurn(cast, "", "", active, state, emptyList(), CreativeCheckpoint(), emptyList(), "")
+            val system = packed.messages.first().text
+            for (term in listOf("实际说出口", "中文双引号", "独占一个自然段", "段间空一行", "没有对白")) assertTrue(term in system)
+            assertEquals(turn.content, packed.messages.last().text)
+            if (state.isNotEmpty()) assertTrue(system.endsWith(state))
+        }
+        val technical = packCreativeTurn("", "仅返回 JSON。", "提取资料", emptyList(), CreativeCheckpoint(), emptyList(), "")
+        assertFalse("正文默认排版" in technical.messages.first().text)
+        assertFalse("正文默认视角" in technical.messages.first().text)
+    }
+
+    @Test fun firstPersonDefaultDoesNotDependOnTheCopyOrItsNumberOfCharacters() {
+        val copies = listOf(
+            "灯塔副本" to listOf(CreativeCharacter("a", "小蓝", "灯塔守护者")),
+            "雨夜副本" to listOf(CreativeCharacter("b", "林秋", "店主"), CreativeCharacter("c", "顾言", "客人"))
+        )
+        for ((world, copyCards) in copies) for (count in 0..copyCards.size) {
+            val turn = creativeStudioTurn("继续。", null, false)
+            val cast = creativeCharacterContext(copyCards.take(count), turn.content, history, 400, false)
+            val before = listOf(world, cast).filter(String::isNotBlank).joinToString("\n")
+            val packed = packCreativeChatTurn(before, "", "", turn, "", history, CreativeCheckpoint(), emptyList(), "")
+            val system = packed.messages.single { it.role == "system" }.text
+            assertTrue("以用户本人为“我”的第一人称视角叙述" in system)
+            assertTrue("其他角色不是旁白中的“我”" in system)
+            assertTrue("非必要一律用角色名指代" in system)
+            assertTrue("对白按实际说话人自然使用“我”和“你”" in system)
+            assertTrue(world in system)
+            assertEquals(old, packed.messages.single { it.role == "assistant" }.text)
         }
     }
 

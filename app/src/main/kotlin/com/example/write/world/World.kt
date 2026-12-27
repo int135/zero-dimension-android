@@ -1,5 +1,7 @@
 package com.example.write.world
 
+import com.example.ourworld.feature.ai.PlayerRoleCard
+
 data class WorldBook(val worlds: List<World> = emptyList(), val activeId: String? = null, val explicitlySelected: Boolean = false) {
     val active: World? get() = worlds.find { it.id == activeId }
 }
@@ -13,7 +15,7 @@ data class World(
     val goal: String = "",
     val places: List<String> = WorldPresets.places,
     val roles: List<WorldRole> = emptyList(),
-    val place: String = places.first(),
+    val place: String = places.firstOrNull().orEmpty(),
     val notes: String = "",
     val turns: List<WorldTurn> = emptyList(),
     val tick: Long = 0,
@@ -24,6 +26,7 @@ data class World(
     internal val selectedConversations: Map<String, String> = emptyMap(),
     internal val mainline: String = "",
     internal val usesSavedConversations: Boolean = false,
+    internal val playerRole: PlayerRoleCard = PlayerRoleCard(),
 ) {
     val conversations: List<WorldConversation> get() = places.flatMap { location ->
         savedConversations.filter { it.place == location }.ifEmpty {
@@ -44,7 +47,7 @@ data class World(
         val session = conversations.find { it.id == conversationId } ?: return emptyList()
         val ids = session.roleIds ?: casts[session.place]
         return if (ids == null) {
-            if (session.place == WorldPresets.main) roles else emptyList()
+            if (session.id == sceneDefaultId(WorldPresets.main) && session.place == WorldPresets.main) roles else emptyList()
         } else roles.filter { it.id in ids }
     }
     val present: List<WorldRole> get() = presentAt(place)
@@ -114,11 +117,11 @@ data class WorldTurn(
 }
 
 // name is a historical display label. IDs, never mutable labels, own memories.
-data class WorldReply(val name: String, val text: String, val roleId: String, val state: String = "")
+data class WorldReply(val name: String, val text: String, val roleId: String, val state: String = "", val materialPart: Int? = null)
 
 object WorldPresets {
     const val main = "主线"
-    val places = listOf(main)
+    val places: List<String> = emptyList()
 }
 
 internal fun String.excerpt(limit: Int): String {
@@ -144,11 +147,11 @@ internal fun World.refreshMemories(): World = copy(roles = roles.map { role ->
 
 internal fun World.validate() {
     require(goal.length <= 500) { "共同目标限 500 字。" }
-    require(places.firstOrNull() == WorldPresets.main && places.size in 1..13 && places.all { p -> p.isNotBlank() && p.length <= 20 && p.none { it.isISOControl() } }) {
-        "主线外至多 12 个地点，每个地点 1–20 字。"
+    require(places.size <= 13 && places.all { p -> p.isNotBlank() && p.length <= 20 && p.none { it.isISOControl() } }) {
+        "至多 13 个场景，每个场景 1–20 字。"
     }
     require(places.distinctBy { it.lowercase() }.size == places.size) { "地点不能重名。" }
-    require(place in places && turns.all { it.place in places } && visits.all { it.place in places }) {
+    require((if (places.isEmpty()) place.isEmpty() else place in places) && turns.all { it.place in places } && visits.all { it.place in places }) {
         "当前地点或已有足迹的地点不能移除。"
     }
     require(savedConversations.all { it.place in places }) { "有会话的地点不能移除。" }

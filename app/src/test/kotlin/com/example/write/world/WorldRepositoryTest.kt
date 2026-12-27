@@ -12,7 +12,7 @@ class WorldRepositoryTest {
     private val li = WorldRole("阿梨", "负责美术", "li")
     private val seed = World("one", "同一标题",
         places = listOf(WorldPresets.main, "学校", "宿舍楼", "超市"), roles = listOf(lin, li))
-    private val other = World("two", "同一标题", roles = listOf(lin.copy(id = "other")))
+    private val other = World("two", "同一标题", places = listOf(WorldPresets.main), roles = listOf(lin.copy(id = "other")))
     private class Store(var one: World, var two: World) : WorldStore {
         var onSync: (String)->Unit = {}
         override suspend fun syncPlot(copy:String) { onSync(copy) }
@@ -64,7 +64,7 @@ class WorldRepositoryTest {
 
     @Test fun onlySendGeneratesAndTimeAdvancesWithoutRoomSnapshots() = runBlocking {
         repository.load()
-        repository.edit("one", "做一款平台游戏", listOf("学校", "宿舍楼", "超市"))
+        repository.edit("one", "做一款平台游戏", listOf(WorldPresets.main, "学校", "宿舍楼", "超市"))
         repository.updateNotes("one", "确定以白龙为主角")
         repository.move("one", "学校")
         repository.move("one", "学校")
@@ -281,10 +281,10 @@ class WorldRepositoryTest {
 
     @Test fun noPresetScenesAndExplicitDefaultRosters() = runBlocking {
         store.one = World("one", "新副本", roles = seed.roles)
-        assertEquals(listOf(WorldPresets.main), store.one.places)
-        assertEquals("会话 1", store.one.activeConversation!!.name)
+        assertTrue(store.one.places.isEmpty())
+        assertNull(store.one.activeConversation)
         repository.createPlace("one", "实验室", listOf("lin"))
-        assertEquals(WorldPresets.main, store.one.place)
+        assertEquals("实验室", store.one.place)
         assertEquals(listOf("lin"), store.one.presentAt("实验室").map { it.id })
         repository.move("one", "实验室")
         assertEquals(listOf("lin"), store.one.present.map { it.id })

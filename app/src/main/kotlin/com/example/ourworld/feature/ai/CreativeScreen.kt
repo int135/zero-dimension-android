@@ -239,7 +239,7 @@ private fun CreativeDesk(onBack: () -> Unit, modifier: Modifier, chapterId: Long
             title = { Text("删除「" + copy.name + "」？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("将删除此副本的提示词、对话、输入草稿和记忆，所有关联章节都会失去该副本。多人场景的所有地点、对话、角色经历和笔记也会一起删除。书稿正文和已送至章节的草稿不受影响。此操作无法撤销。")
+                    Text("将删除此副本的提示词、对话、输入草稿和记忆，所有关联章节都会失去该副本。场景中的所有地点、对话、角色经历和笔记也会一起删除。书稿正文和已送至章节的草稿不受影响。此操作无法撤销。")
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },

@@ -155,7 +155,7 @@ internal class NovelRepository(private val store: CreativeStore) {
                     val turn = JSONObject(body)
                     check(turn.getString("id") == id)
                     val part = rows.getInt(3)
-                    val reply = if (part == 0) null else turn.getJSONArray("replies").getJSONObject(part - 1)
+                    val reply = if (part == 0) null else checkNotNull(com.example.write.world.sceneReplyAtPart(turn, part))
                     NovelMaterial("$id:$part", seq, NovelSource.SCENE, reply?.getString("text") ?: turn.getString("words"),
                         place, title, reply?.getString("name") ?: "玩家", legacy)
                 }

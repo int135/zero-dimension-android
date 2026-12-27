@@ -86,7 +86,7 @@ class SharedCopyNavigationTest {
                 waitNode(hasContentDescription("选择副本：" + na))
                 tag("creative.settings.pick-copy").performClick(); tap(nb)
                 waitNode(hasContentDescription("选择副本：" + nb))
-                drawer("AI 创作"); waitNode(hasContentDescription("选择或编辑副本：" + nb))
+                drawer("主线"); waitNode(hasContentDescription("选择或编辑副本：" + nb))
                 tag("creative.more").performClick(); tag("creative.story").performClick()
                 waitNode(hasText("自动更新剧情概要")); tap("返回")
                 waitNode(hasTestTag("creative.role-memory") and isEnabled()).assertIsNotSelected().performClick()

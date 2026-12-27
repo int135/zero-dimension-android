@@ -173,7 +173,7 @@ internal class WorldLocations {
 
 internal enum class WorldPanel {
     COPIES, PLACES, CHATS, ACTIONS, NEW_PLACE, NEW_CHAT, EDIT_CHAT, RENAME_CHAT, NOTES, INVITE, TARGET, REWIND,
-    ROLES, EDIT_ROLE, DELETE_ROLE, DELETE_CHAT, DELETE_PLACE, INHERITED_MEMORY,
+    ROLES, EDIT_ROLE, DELETE_ROLE, DELETE_CHAT, DELETE_PLACE, INHERITED_MEMORY, RECALL_LINE,
 }
 
 // One slot on screen; this stack contains only Back targets, never visible windows.
@@ -224,6 +224,8 @@ internal class WorldController(
         private set
     var rewindChoice by mutableStateOf<WorldTurn?>(null)
         private set
+    var recallTarget by mutableStateOf<Pair<World, WorldLine>?>(null)
+        private set
     private var operation: Job? = null
 
     fun open(next: WorldPanel? = null) {
@@ -244,6 +246,7 @@ internal class WorldController(
         error = null
         if (panel != WorldPanel.NOTES) quotedProgress = ""
         if (panel != WorldPanel.REWIND) rewindChoice = null
+        if (panel != WorldPanel.RECALL_LINE) recallTarget = null
         if (panel != WorldPanel.EDIT_ROLE && panel != WorldPanel.DELETE_ROLE) editedRole = null
     }
 
@@ -321,7 +324,7 @@ internal class WorldController(
 
     fun choosePlaceDeletion(world: World, place: String) {
         if (busy || panel != WorldPanel.PLACES || book.active != world || address.copy != world.id ||
-            place == WorldPresets.main || place !in world.places) return
+            place !in world.places) return
         changePane(pane?.child(WorldPanel.DELETE_PLACE, PickerTarget(world, place)))
     }
 
@@ -379,7 +382,6 @@ internal class WorldController(
     }
 
     fun deletePlace() = rowAction(WorldPanel.DELETE_PLACE) { target, list ->
-        if (target.place == WorldPresets.main) return@rowAction
         val result = repository.deletePlace(target.world.id, target.place, expected = target.world)
         val next = if (address.place == target.place) WorldAddress(target.world.id) else address
         if (next != address) resume?.write(next)
@@ -399,6 +401,19 @@ internal class WorldController(
 
     fun notes(world: World, goal: String, notes: String) = runAction {
         update(repository.updateProgress(world.id, goal, notes))
+    }
+
+    fun chooseRecall(world: World, turn: WorldTurn, role: String?) {
+        if (busy || !ownsComposer(world) || turn !in world.localTurns) return
+        open(WorldPanel.RECALL_LINE)
+        recallTarget = world to turn.line(world.id, role)
+    }
+
+    fun recallLine() = runAction {
+        val (expected, line) = recallTarget ?: return@runAction
+        if (address.copy != line.copy || address.place != line.place || address.chat != line.chat)
+            throw ApiError(409, "当前会话已更改。")
+        update(repository.recallLine(expected, line))
     }
 
     fun chooseRewind(turn: WorldTurn) {
