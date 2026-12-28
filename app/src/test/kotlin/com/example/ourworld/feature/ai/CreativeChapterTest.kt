@@ -26,17 +26,15 @@ class CreativeChapterTest {
             .forEach { assertTrue(context.contains(it)) }
     }
 
-    @Test fun tightBudgetPrioritizesLatestEndingAndDoesNotSplitEmoji() {
+    @Test fun formerBudgetNeverPrunesSelectedManuscriptOrSplitsEmoji() {
         val huge = "⚓🌊".repeat(2000)
         val source = chapter.copy(end = huge + "回望灯塔。", previousEnd = huge, outline = huge)
         for (budget in listOf(0, 100, 130, 155, 220, 510, 850, 1280)) {
             val context = source.context(budget)
-            if (budget < 130) assertEquals("", context)
-            else {
-                assertTrue(estimateCreativeTokens(context) <= budget)
-                assertTrue(context.contains("回望灯塔。"))
-                assertEquals(context, String(context.toByteArray(), Charsets.UTF_8))
-            }
+            assertEquals(source.context(), context)
+            assertTrue(estimateCreativeTokens(context) > budget)
+            for (part in listOf(source.description,source.previousEnd,source.outline,source.end)) assertTrue(context.contains(part))
+            assertEquals(context, String(context.toByteArray(), Charsets.UTF_8))
         }
     }
 

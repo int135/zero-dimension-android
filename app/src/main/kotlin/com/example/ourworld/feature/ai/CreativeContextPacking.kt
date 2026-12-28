@@ -13,18 +13,10 @@ internal const val CREATIVE_SUMMARY_TOKENS = 450
 // 模型会模仿上一轮的纯正文，导致遗漏状态数组。仅对发往模型的历史回复加外层格式，
 // 不回放已执行过的变更，当前事实仍取自状态快照。空间不足时优先保留最近一轮的格式。
 internal fun PackedTurn.withReplyFormat(budget: Int): List<LocalModelMessage> {
-    var space = budget - messages.sumOf { estimateCreativeTokens(it.text) }
-    val formatted = messages.toMutableList()
-    for (index in messages.indices.reversed()) {
-        val message = messages[index]
-        if (message.role != "assistant") continue
-        val wrapped = """{"reply":${JSONObject.quote(message.text)},"stateChanges":[]}"""
-        val extra = estimateCreativeTokens(wrapped) - estimateCreativeTokens(message.text)
-        if (extra > space) break
-        formatted[index] = message.copy(text = wrapped)
-        space -= extra
+    return messages.map { message ->
+        if (message.role!="assistant") message
+        else message.copy(text="""{"reply":${JSONObject.quote(message.text)},"stateChanges":[]}""")
     }
-    return formatted
 }
 
 internal fun CreativeCheckpoint.validated(boundaryExists: Boolean): CreativeCheckpoint = when {
@@ -123,51 +115,14 @@ internal fun packCreativeTurn(
     query: String,
     budget: Int = INPUT_BUDGET,
 ): PackedTurn {
-    val pending = creativeTurns(history.filter { it.id > checkpoint.through })
-    val eligible = pending.flatten()
-    val required = (before + "\n" + after).trimEnd()
-    val available = budget - estimateCreativeTokens(live) - required.cost() - 12
-    if (available < 0 || pending.isNotEmpty() && available < 54) {
-        throw ApiError(422, "当前输入和设定过长，无法保留上一轮，请精简后重试。")
-    }
-    val summary = if (checkpoint.text.isBlank() || available < 220) "" else
-        memoryEvidence(checkpoint.text, minOf(CREATIVE_SUMMARY_TOKENS, available / 4))
-    val summaryPart = if (summary.isEmpty()) "" else "本会话早期摘要：\n$summary\n"
-    val free = available - summaryPart.cost()
-    val two = pending.takeLast(2).sumOf { it.cost() }
-    val last = pending.lastOrNull()?.cost() ?: 0
-    val preserve = when {
-        two <= free -> two
-        last <= free -> last
-        else -> free * 3 / 4
-    }
-    val refs = mutableListOf<CreativeReference>()
-    var remaining = free
-    for (candidate in candidates) {
-        val cost = estimateCreativeTokens(candidate.text()) + if (refs.isEmpty()) 16 else 1
-        if (cost > remaining - preserve) continue
-        refs += candidate
-        remaining -= cost
-    }
-    val bridgeReserve = if (recentCreativeTurns(eligible, remaining) { estimateCreativeTokens(it.wireText()) }.size < eligible.size && pending.size > 1) {
-        minOf(360, remaining / 5, remaining - preserve).coerceAtLeast(0)
-    } else 0
-    val window = remaining - bridgeReserve
-    val recent = recentCreativeTurns(eligible, window) { estimateCreativeTokens(it.wireText()) }.ifEmpty {
-        fitLastTurn(pending.lastOrNull().orEmpty(), window)
-    }
-    if (pending.isNotEmpty() && recent.isEmpty()) {
-        throw ApiError(422, "本轮无法保留最近的对话，请减少设定或缩短输入。")
-    }
+    val recent = creativeTurns(history).flatten()
+    val summary = checkpoint.text
     val first = recent.firstOrNull()?.id ?: Long.MAX_VALUE
-    // Search ran against a conservative window. Reclaimed space may now include the full turn.
-    refs.removeAll { it.messageId != null && it.messageId >= first }
-    val omitted = eligible.takeWhile { it.id < first }
-    val bridge = bridgeEvidence(omitted, query, minOf(400, remaining - recent.cost() - 14))
+    // Source selection already occurred in the repository. Preserve reference de-duplication.
+    val refs = candidates.filterNot { it.messageId != null && it.messageId >= first }
     val context = buildString {
         if (before.isNotBlank()) appendLine(before.trimEnd())
-        append(summaryPart)
-        if (bridge.isNotEmpty()) appendLine("未归纳的历史节选：").appendLine(bridge)
+        if (summary.isNotEmpty()) appendLine("本会话早期摘要：").appendLine(summary)
         if (refs.isNotEmpty()) appendLine("本副本相关历史片段：").appendLine(refs.joinToString("\n") { it.text() })
         if (after.isNotBlank()) append(after)
     }.trimEnd()
@@ -176,16 +131,27 @@ internal fun packCreativeTurn(
         recent.forEach { add(LocalModelMessage(it.role, it.wireText())) }
         add(LocalModelMessage("user", live))
     }
-    if (messages.sumOf { estimateCreativeTokens(it.text) } > budget) {
-        throw ApiError(422, "本轮上下文超过本机预算，请精简设定或消息。")
-    }
-    return PackedTurn(messages, refs, omitted.isNotEmpty() || recent != eligible.takeLast(recent.size), summary)
+    return PackedTurn(messages, refs, false, summary)
 }
 
-/** Mainline prose only: use the default layout unless the author specifies another. */
+/** Rules and their associated data are separate values, never split user-authored prose by headings.
+ * Legacy rendering is retained by other workflows that have not been grouped. */
+internal data class CreativePromptSections(val legacy: String = "", val rules: String = "", val data: String = "")
+
+internal fun mainlineRuleBlock(rules: List<String>): String =
+    "【通用规则】\n" + rules.filter(String::isNotBlank).joinToString("\n") { it.trimEnd() }
+
+internal const val MAINLINE_WRITING_RULE = "根据场景、对话和剧情自然续写，以用户本人为“我”的第一人称视角叙述，旁白提及其他角色时一律使用角色名，引号内的对白按实际说话人自然使用“我”和“你”。"
+internal const val MAINLINE_DIALOGUE_LAYOUT = "角色实际说出口的话用中文双引号“”括起，每次发言独占一个自然段，与旁白分开。"
+
+internal data class MainlineRules(
+    val narration: CreativePromptSections? = null,
+    val state: CreativePromptSections? = null,
+)
+
+/** Ordinary mainline only. One concise writing rule, then conditional wire instructions. */
 internal fun packCreativeChatTurn(
     before: String,
-    sceneRule: String,
     ending: String,
     turn: CreativeTurnEnvelope,
     state: String,
@@ -194,7 +160,14 @@ internal fun packCreativeChatTurn(
     candidates: List<CreativeReference>,
     query: String,
     budget: Int = INPUT_BUDGET,
+    grouping: MainlineRules = MainlineRules(),
 ): PackedTurn {
-    val notes = listOf(sceneRule, ending, turn.guidance, turn.narration, DEFAULT_PROSE_LAYOUT, state).filter(String::isNotBlank).joinToString("\n")
-    return packCreativeTurn(before, notes, turn.content, history, checkpoint, candidates, query, budget)
+    val common = mainlineRuleBlock(listOf(
+        MAINLINE_WRITING_RULE, MAINLINE_DIALOGUE_LAYOUT, turn.guidance, grouping.state?.rules.orEmpty(),
+    ))
+    // The confirmed snapshot stays after historical references: it is the authoritative current data.
+    val notes = listOf(ending, grouping.narration?.data.orEmpty(), grouping.state?.data ?: state)
+        .filter(String::isNotBlank).joinToString("\n")
+    val context = listOf(common, before).filter(String::isNotBlank).joinToString("\n")
+    return packCreativeTurn(context, notes, turn.content, history, checkpoint, candidates, query, budget)
 }

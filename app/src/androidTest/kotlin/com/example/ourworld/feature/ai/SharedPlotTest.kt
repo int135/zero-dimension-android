@@ -29,7 +29,7 @@ class SharedPlotTest {
             "CREATE TABLE creative_state_turns(input_id INTEGER,reply_id INTEGER,problem TEXT)",
             "CREATE TABLE scene_conversations(id TEXT PRIMARY KEY,copy_id TEXT,place TEXT,title TEXT,created_tick INTEGER)",
             "CREATE TABLE scene_events(copy_id TEXT,tick INTEGER,place TEXT,conversation_id TEXT,turn TEXT,rewound INTEGER DEFAULT 0,PRIMARY KEY(copy_id,tick))",
-            "INSERT INTO copies(id,selected) VALUES ('c',1),('z',0)",
+            "INSERT INTO copies(id,selected,auto_overview) VALUES ('c',1,1),('z',0,1)",
             "INSERT INTO threads VALUES ('chapter','c','灯塔'),('other','z','其他')",
             "INSERT INTO scene_conversations VALUES ('dock-a','c','港口','会话一',1),('dock-b','c','港口','会话二',2)"
         ).forEach(db::execSQL)

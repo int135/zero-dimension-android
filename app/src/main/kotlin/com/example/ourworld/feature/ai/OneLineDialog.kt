@@ -64,7 +64,7 @@ internal fun OneLineDialog(
     val legacy = current != null && current.source == null
     val active = job != null
     val target = storyTarget(rawTarget)
-    val valid = seed.length <= STORY_SEED_LIMIT && target != null
+    val valid = target != null
     val canStart = loaded && ready && !saving && !active && !legacy && (current != null || valid)
 
     // Opening the tool only reads the local checkpoint. Starting or resuming always takes a tap.
@@ -96,7 +96,7 @@ internal fun OneLineDialog(
                     draft = initial
                 }
                 OneLineWriter(online) { turn ->
-                    if (initial.source?.usesContactEvidence == true) validate(initial)
+                    validate(initial)
                     generate(turn)
                 }.write(initial) { updated ->
                     withContext(NonCancellable) {
@@ -179,8 +179,6 @@ internal fun OneLineDialog(
                             value = seed, onValueChange = { seed = it }, enabled = !active,
                             label = { Text("接下来的方向（可选）") }, placeholder = { Text("让她想起上次分别时没说完的话。") },
                             minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth(),
-                            isError = seed.length > STORY_SEED_LIMIT,
-                            supportingText = { Text("${seed.length} / $STORY_SEED_LIMIT") },
                         )
                     }
                     item {

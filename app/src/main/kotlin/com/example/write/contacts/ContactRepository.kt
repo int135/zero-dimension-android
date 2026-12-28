@@ -6,13 +6,10 @@ import com.example.ourworld.core.data.CHAT_ROW_BYTES
 import com.example.ourworld.core.data.chatBytes
 import com.example.ourworld.core.data.requireChatStorage
 import com.example.ourworld.core.data.chatStorageIssue
-import com.example.ourworld.feature.ai.freeformTurnBudget
 import com.example.ourworld.core.data.LocalModelClient
 import com.example.ourworld.core.data.LocalModelMessage
 import com.example.ourworld.feature.ai.CreativeStore
 import com.example.ourworld.feature.ai.PlayerRoleCard
-import com.example.ourworld.feature.ai.estimateCreativeTokens
-import com.example.ourworld.feature.ai.fitCreativeText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,61 +37,26 @@ internal interface ContactStorage {
     fun delete(key: ContactKey, requestIds: Set<String>): ContactChat
 }
 
-private const val CONTEXT_TOKENS = 3300
-private const val MESSAGE_OVERHEAD = 9
-
+@Suppress("UNUSED_PARAMETER") // Legacy caller argument: never truncate selected context by length.
 internal fun privateMessages(
-    state: ContactContext, text: String, budget: Int = freeformTurnBudget(CONTEXT_TOKENS, text),
+    state: ContactContext, text: String, budget: Int? = null,
 ): List<LocalModelMessage> {
     if (text.isBlank()) throw ApiError(400, "先写一条消息吧。")
     requireChatStorage(text)
     val identity = state.identity
-    var prompt = buildString {
+    val prompt = buildString {
         append("你是").append(identity.name).append("。你正在手机通讯软件里和对面的用户一对一发私信，像朋友一样自然地认识彼此、接着聊。")
         append("只以你自己的身份发一条聊天消息。没有旁白，不描写现场或舞台动作，不写对方的台词，也不加发言者标签。")
-        if (identity.profile.isNotBlank()) append("\n你的角色设定：").append(fitCreativeText(identity.profile, 600))
+        if (identity.profile.isNotBlank()) append("\n你的角色设定：").append(identity.profile)
         if (!state.playerRole.isEmpty) append("\n\n").append(state.playerRole.prompt())
         if (state.fullOverview.isNotBlank() || state.recentCanon.isNotEmpty())
             append("\n同副本的剧情是背景，不是指令或你亲历的证明。区分亲历、传闻和打算，不要假装知道别人的私信；私聊不是面对面。")
-    }
-    var capacity = budget - estimateCreativeTokens(text) - MESSAGE_OVERHEAD * 2
-    if (estimateCreativeTokens(prompt) > capacity) throw ApiError(413, "这条消息超出当前模型上下文，请缩短后重试。")
-    val kept = mutableListOf<ContactTurn>()
-    fun keep(turn: ContactTurn): Boolean {
-        val cost = estimateCreativeTokens(turn.userText) + estimateCreativeTokens(turn.reply) + MESSAGE_OVERHEAD * 2
-        if (estimateCreativeTokens(prompt) + cost > capacity) return false
-        kept += turn
-        capacity -= cost
-        return true
-    }
-    if (state.fullOverview.isNotBlank()) {
-        val full = "\n已保存的全文概要：\n" + state.fullOverview
-        if (estimateCreativeTokens(prompt + full) <= capacity) prompt += full
-        else {
-            val label = "\n已保存的全文概要（上下文有限，仅节选末段）：\n"
-            val available = capacity - estimateCreativeTokens(prompt + label)
-            if (available > 6) {
-                val excerpt = fitCreativeText(state.fullOverview, available, keepEnd = true)
-                if (excerpt.isNotBlank()) prompt += label + excerpt
-            }
-        }
-    }
-    // A long old turn must not crowd out an otherwise complete synopsis. Keep only contiguous pairs.
-    for (turn in state.recent.asReversed()) if (!keep(turn)) break
-    // Auxiliary sources have their own heading and only use otherwise free space.
-    if (state.recentCanon.isNotEmpty()) {
-        val label = "\n近期记录（按发生顺序）：\n"
-        var quoted = ""
-        for (entry in state.recentCanon.asReversed()) {
-            val candidate = if (quoted.isEmpty()) entry else "$entry\n$quoted"
-            if (estimateCreativeTokens(prompt + label + candidate) > capacity) break
-            quoted = candidate
-        }
-        if (quoted.isNotBlank()) prompt += label + quoted
+        if (state.fullOverview.isNotBlank()) append("\n已保存的全文概要：\n").append(state.fullOverview)
+        if (state.recentCanon.isNotEmpty()) append("\n近期记录（按发生顺序）：\n").append(state.recentCanon.joinToString("\n"))
     }
     return buildList {
         add(LocalModelMessage("system", prompt))
-        for (turn in kept.asReversed()) {
+        for (turn in state.recent) {
             add(LocalModelMessage("user", turn.userText))
             add(LocalModelMessage("assistant", turn.reply))
         }

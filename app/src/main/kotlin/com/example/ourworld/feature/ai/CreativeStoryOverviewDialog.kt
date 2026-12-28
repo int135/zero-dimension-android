@@ -32,12 +32,15 @@ internal fun CreativeStoryOverviewDialog(
     onClose: () -> Unit,
 ) {
     val generating by repository.storyGenerating.collectAsState()
+    val changed by repository.overviewChanges.collectAsState()
+    var enabled by remember(chapter.id){mutableStateOf(false)}
     var updating by remember(chapter.id) { mutableStateOf(false) }
     var status by remember(chapter.id) { mutableStateOf<StoryMemoryStatus?>(null) }
     var error by remember(chapter.id) { mutableStateOf<String?>(null) }
 
     suspend fun reload() {
         try {
+            enabled=repository.autoOverview()
             status = repository.storyStatus(chapter.id)
             error = if (status == null) "找不到该会话" else null
         } catch (failure: Exception) {
@@ -45,12 +48,12 @@ internal fun CreativeStoryOverviewDialog(
             error = "暂时无法读取会话概要"
         }
     }
-    LaunchedEffect(repository, chapter.id, replying, generating) { reload() }
+    LaunchedEffect(repository, chapter.id, replying, generating,changed) { reload() }
 
     val data = status
     val entry = data?.chapter
     val busy = updating || generating?.thread == chapter.id
-    val overviewPending = entry != null && entry.latest > 0 && !entry.overviewCurrent
+    val overviewPending = entry != null && entry.summaryEligible && !entry.overviewCurrent
     val totalPending = data?.totalCurrent == false
     AlertDialog(
         onDismissRequest = onClose,
@@ -79,6 +82,7 @@ internal fun CreativeStoryOverviewDialog(
                                 "另有 ${entry.incompleteRounds} 轮中断或被截断",
                                 style = MaterialTheme.typography.labelMedium,
                             )
+                            PlotSummaryUsage(entry.overview,CHAPTER_TOKENS,"creative.plot.chapter.detail.usage")
                             if (entry.overview.isNotBlank()) SelectionContainer { Text(entry.overview) }
                         }
                     }
@@ -89,6 +93,7 @@ internal fun CreativeStoryOverviewDialog(
                                 if (entry.total.isBlank()) "还没有全文概要，可手动生成。"
                                 else "当前显示的是上次生成的版本，切换到需要它的会话时会更新。",
                             )
+                            PlotSummaryUsage(entry.total,STORY_TOTAL_TOKENS,"creative.plot.chapter.total.usage")
                             if (entry.total.isNotBlank()) SelectionContainer { Text(entry.total) }
                         }
                     }
@@ -97,7 +102,7 @@ internal fun CreativeStoryOverviewDialog(
         },
         dismissButton = {
             TextButton(
-                enabled = !replying && generating == null && !updating && (entry?.completedRounds ?: 0) > 0 &&
+                enabled = enabled && !replying && generating == null && !updating && (entry?.completedRounds ?: 0) > 0 &&
                     (overviewPending || totalPending),
                 onClick = {
                     updating = true

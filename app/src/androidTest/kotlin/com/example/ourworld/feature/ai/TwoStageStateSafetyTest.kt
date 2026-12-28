@@ -1,0 +1,640 @@
+package com.example.ourworld.feature.ai
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.ourworld.core.data.ApiError
+import com.example.ourworld.core.data.LocalModelClient
+import com.example.ourworld.feature.ai.state.*
+import com.example.write.localai.ApiChat
+import com.example.write.localai.AiProfile
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.URL
+import java.security.cert.Certificate
+import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Each fixture uses a fictional role and an isolated SQLite file, never installed personal data. */
+class TwoStageStateSafetyTest {
+    private val base get()=InstrumentationRegistry.getInstrumentation().targetContext
+    private val count=StateField("count","/计数",kind=StateKind.Number)
+    private val location=StateField("location","/地点")
+    private val locked=StateField("locked","/体况",locked=true)
+    private val schema=StateSchema(listOf(count,location,locked))
+    private fun change(target:String="角色:林栀",path:String="/计数",value:Any=2)=
+        JSONObject().put("target",target).put("path",path).put("op","set").put("value",value)
+    private fun extraction(vararg operations:JSONObject)=JSONObject().put("stateChanges",JSONArray(operations.toList())).toString()
+    private fun claim(path:String="/计数",value:Any=2,evidence:String="林栀将计数记作2。")=
+        change(path=path,value=value).put("evidence",evidence)
+    private fun plan(vararg operations:JSONObject)=JSONObject().put("statePlan",JSONArray(operations.toList())).toString()
+    private fun prose(body:String,vararg operations:JSONObject)=JSONObject().put("reply",body).put("stateChanges",JSONArray(operations.toList())).toString()
+
+    private inner class Fixture:AutoCloseable {
+        val nonce=UUID.randomUUID().toString()
+        val dir=File(base.cacheDir,"plan-safety-"+nonce).also{check(it.mkdir())}
+        val ctx=object:ContextWrapper(base) {
+            override fun getNoBackupFilesDir()=dir
+            override fun getApplicationContext():Context=this
+            override fun getSharedPreferences(n:String,m:Int)=base.getSharedPreferences("plan-safety-"+nonce+n,m)
+        }
+        val store=CreativeStore::class.java.getDeclaredConstructor(Context::class.java).apply{isAccessible=true}.newInstance(ctx)
+        val copy=runBlocking { store.copies().first() }
+        val requests=mutableListOf<JSONObject>()
+        var stageOne=extraction()
+        var stageOneReason="stop"
+        var stageTwo="林栀点点头。"
+        var stageTwoReason="stop"
+        var onPlan:()->Unit={}
+        var onProse:()->Unit={}
+        val api=ApiChat { object:HttpsURLConnection(URL("https://synthetic.invalid")){
+            private val sink=ByteArrayOutputStream()
+            override fun getOutputStream()=sink
+            override fun getResponseCode()=200
+            override fun getInputStream():InputStream {
+                val request=JSONObject(sink.toString("UTF-8"))
+                requests+=request
+                val isPlan=request.fixtureSystem().contains(CURRENT_STATE_RULE)
+                if(isPlan)onPlan() else onProse()
+                val body=if(isPlan)stageOne else stageTwo
+                val reason=if(isPlan)stageOneReason else stageTwoReason
+                fun item(content:String,finish:String?)=JSONObject().put("choices",JSONArray().put(JSONObject()
+                    .put("finish_reason",finish?:JSONObject.NULL)
+                    .put(if(request.optBoolean("stream"))"delta" else "message",JSONObject().put("content",content))))
+                return if(request.optBoolean("stream")) (body.map { "data: "+item(it.toString(),null)+"\n\n" }.joinToString("")+
+                    "data: "+item("",reason)+"\n\ndata: [DONE]\n\n").byteInputStream()
+                    else item(body,reason).toString().byteInputStream()
+            }
+            override fun connect()=Unit
+            override fun disconnect()=Unit
+            override fun usingProxy()=false
+            override fun getCipherSuite()="fixture"
+            override fun getLocalCertificates():Array<Certificate>?=null
+            override fun getServerCertificates()=emptyArray<Certificate>()
+        }}
+        val model=LocalModelClient(ctx,AiProfile(address="https://synthetic.invalid",model="mock",hasKey=true,enabled=true),api){_,_->"fixture"}
+        val repo=CreativeRepository(store,model,copy)
+        suspend fun initialize(fields:StateSchema=schema,manual:Boolean=false) {
+            store.saveCharacter(copy.id,null,"林栀","虚构同学")
+            store.setStateEnabled(copy.id,true)
+            repo.saveStateSchema(repo.stateBaseline(null).schema,fields)
+            val frame=repo.stateBaseline(null)
+            if(manual) repo.saveState(null,frame,frame.owners.single(),mapOf("/计数" to "1","/地点" to "图书馆","/体况" to "健康","/当前状态" to "隐藏旧概述标记"))
+        }
+        suspend fun send(text:String,thread:String?=null):String {
+            repo.ask(text,thread,null).collect{}
+            return thread ?: store.threads(copy.id).last().id
+        }
+        fun extractRequests()=requests.filter{it.fixtureSystem().contains(CURRENT_STATE_RULE)}
+        fun payload(req:JSONObject=extractRequests().last())=JSONObject(
+            req.getJSONArray("messages").getJSONObject(req.getJSONArray("messages").length()-1).getString("content"))
+        suspend fun state(thread:String?=null)=JSONObject(repo.stateBaseline(thread).owners.single().snapshot.json)
+        override fun close()=store.close()
+    }
+
+    @Test fun parserAcceptsOnlyCompleteKnownWritablePlansAndNormalizesUnambiguousTargets() {
+        val owner=StateOwner("fiction","林栀",StateScope.Role,StateSnapshot())
+        val baseline=StateBaseline(schema,listOf(owner))
+        assertEquals(2,parseStatePlan(plan(change(),change("林栀","/地点","操场")),baseline)!!.changes.size)
+        val canonical=parseStatePlan(plan(change("角色：林栀")),baseline)!!
+        assertEquals(owner.target,canonical.changes.single().target)
+        assertEquals(0,parseStatePlan("[]",baseline)!!.changes.size)
+        assertEquals(1,parseStatePlan("```json\n"+plan(change())+"\n```",baseline)!!.changes.size)
+        val bare=JSONArray().put(change("林栀")).put(change("林栀","/地点","操场")).toString()
+        assertEquals(2,parseStatePlan(bare,baseline)!!.changes.size)
+        val noOp=change("林栀").apply{remove("op")}
+        assertEquals("set",parseStatePlan(JSONArray().put(noOp).toString(),baseline)!!.changes.single().op)
+        assertNull(parseStatePlan(plan(noOp),baseline))
+        val invalid=listOf(
+            JSONArray().put(change("角色:幽灵")).toString(),JSONArray().put(change(path="/体况",value="疲惫")).toString(),
+            JSONArray().put(change()).put(noOp).toString(),JSONArray().put(JSONObject(noOp.toString()).apply{remove("value")}).toString(),
+            JSONArray().put(JSONObject(noOp.toString()).put("value",JSONObject.NULL)).toString(),
+            JSONArray().put(JSONObject(noOp.toString()).put("value","不合格数值")).toString(),
+            JSONArray().put("非操作对象").toString(),bare+" trailing",
+            plan(change("角色:幽灵")),plan(change(path="/穿着")),plan(change(path="/体况",value="疲惫")),
+            plan(change(path="/当前状态",value="旧概述")),plan(change(value="2")),plan(change(),change("林栀")),
+            plan(change().put("evidence","尚未发生")),plan(change().put("op","remove")),plan(change()).dropLast(1),
+            """{"statePlan":[],"statePlan":[]}""","[{}]", """{"statePlan":[]} trailing"""
+        )
+        for(raw in invalid) assertNull(raw,parseStatePlan(raw,baseline))
+        val collision=StateBaseline(StateSchema(listOf(count,count.copy(id="scene-count",scope=StateScope.Scene))),
+            listOf(owner.copy(name="scene"),StateOwner("s","scene",StateScope.Scene,StateSnapshot())))
+        assertNull(parseStatePlan(plan(change("scene")),collision))
+        assertTrue(mainlineStateSnapshot(StateBaseline(StateSchema(emptyList()),listOf(owner))).isEmpty())
+    }
+
+    @Test fun rejectedPlanReportsOnlyFixedNonSensitiveCategories() {
+        val owner=StateOwner("fiction","林栀",StateScope.Role,StateSnapshot())
+        val baseline=StateBaseline(schema,listOf(owner))
+        val hidden="PRIVATE_TEST_MARKER"
+        val failures=listOf(
+            plan(change(hidden)) to StatePlanIssue.Target,
+            plan(change(path="/"+hidden)) to StatePlanIssue.Path,
+            plan(change(path="/体况",value=hidden)) to StatePlanIssue.Locked,
+            plan(change(),change("林栀")) to StatePlanIssue.Duplicate,
+            plan(change(value=hidden)) to StatePlanIssue.Type,
+            plan(change().put("op","invalid")) to StatePlanIssue.Operation,
+            plan(change()).dropLast(1) to StatePlanIssue.Format,
+        )
+        for((raw,kind) in failures) {
+            val parsed=inspectStatePlan(raw,baseline)
+            assertNull(parsed.plan)
+            assertEquals(kind,parsed.issue)
+            assertFalse(parsed.issue!!.label.contains(hidden))
+        }
+    }
+
+
+
+    @Test fun freshEnabledAlwaysGeneratesRealStoredStateBeforeFirstProseAndRollbackRemovesIt()=runBlocking{
+        Fixture().use{f->
+            f.initialize()
+            f.stageOne=extraction(change(value=1),change(path="/地点",value="图书馆"))
+            f.stageTwo="林栀点头。"
+            f.onProse={
+                assertTrue(runBlocking{f.store.threads(f.copy.id)}.isEmpty())
+                val actual=runBlocking{f.state()}
+                assertEquals(1,actual.getInt("计数"))
+                assertEquals("图书馆",actual.getString("地点"))
+                val system=f.requests.last().fixtureSystem()
+                assertTrue(system.contains("\"计数\":1"))
+                assertFalse(system.contains("stateChanges") || system.contains("statePlan"))
+            }
+            val thread=f.send("尚未发送的本轮内容")
+            assertEquals(2,f.requests.size)
+            val request=f.extractRequests().single()
+            assertTrue(request.fixtureSystem().contains(CURRENT_STATE_PROTOCOL))
+            assertEquals("json_object",request.getJSONObject("response_format").getString("type"))
+            assertFalse(request.getBoolean("stream"))
+            assertEquals(0,f.payload().getJSONArray("completedTurns").length())
+            assertFalse(f.payload().toString().contains("尚未发送的本轮内容"))
+            assertEquals("林栀",f.payload().getJSONArray("roles").getJSONObject(0).getString("name"))
+            assertFalse(f.requests.last().has("response_format"))
+            assertEquals(1,f.state(thread).getInt("计数"))
+            val history=f.repo.history(thread)
+            f.repo.rollback(thread,history.first().id!!,history.last().id!!,LocalAiEditor(thread,""))
+            assertEquals("{}",f.state(thread).toString())
+        }
+    }
+
+    @Test fun emptyProfilesInitializeMultipleRolesWithoutEvidenceOrPendingInput() = runBlocking {
+        Fixture().use { f ->
+            for (name in listOf("林栀", "叶舟")) f.store.saveCharacter(f.copy.id, null, name, "")
+            f.store.setStateEnabled(f.copy.id, true)
+            f.stageOne = extraction(
+                change("角色:林栀", "/穿着", "白衬衣"),
+                change("角色:叶舟", "/穿着", "蓝毛衣"),
+                change("角色:叶舟", "/随身物品", JSONArray().put("纸船")))
+            val thread = f.send("本轮未完成的场景")
+            f.extractRequests().single().fixtureAssertExtractionRequest()
+            val payload = f.payload()
+            assertTrue(payload.getJSONArray("completedTurns").length() == 0)
+            assertFalse(payload.has("overviews") || payload.has("world") || "本轮未完成的场景" in payload.toString())
+            val states = f.repo.stateBaseline(thread).owners.associate { it.name to JSONObject(it.snapshot.json) }
+            assertEquals("白衬衣", states.getValue("林栀").getString("穿着"))
+            assertEquals("蓝毛衣", states.getValue("叶舟").getString("穿着"))
+            assertEquals("纸船", states.getValue("叶舟").getJSONArray("随身物品").getString(0))
+            val prose = f.requests.last().fixtureSystem()
+            assertTrue("白衬衣" in prose && "蓝毛衣" in prose && "纸船" in prose)
+        }
+    }
+
+    @Test fun subsequentEnabledTurnsAlwaysGenerateAndUnchangedFieldsPersist()=runBlocking{
+        Fixture().use{f->
+            f.initialize()
+            f.stageOne=extraction(change(value=1),change(path="/地点",value="图书馆"))
+            f.stageTwo="林栀在图书馆读书。";val thread=f.send("先写一轮")
+            f.stageOne=extraction(change(value=2))
+            f.stageTwo="林栀把书合上。";f.send("第二轮",thread)
+            assertEquals(1,f.payload().getJSONArray("completedTurns").length())
+            assertEquals(2,f.state(thread).getInt("计数"))
+            assertEquals("图书馆",f.state(thread).getString("地点"))
+            f.stageOne=extraction()
+            f.stageTwo="林栀微笑。";f.send("第三轮",thread)
+            assertEquals(6,f.requests.size)
+            assertEquals(2,f.payload().getJSONArray("completedTurns").length())
+            assertFalse(f.payload().toString().contains("第三轮"))
+            assertEquals(2,f.state(thread).getInt("计数"))
+            assertEquals("图书馆",f.state(thread).getString("地点"))
+            f.store.close()
+            assertEquals(2,f.state(thread).getInt("计数"))
+            val last=f.repo.history(thread)
+            // Remove the second complete turn and its inferred state; first remains.
+            f.repo.rollback(thread,last[2].id!!,last.last().id!!,LocalAiEditor(thread,""))
+            assertEquals(1,f.state(thread).getInt("计数"))
+        }
+    }
+
+    @Test fun firstEnableExistingHistoryUsesRoleCardsAndCompletedStoryWithoutEvidenceGate()=runBlocking{
+        Fixture().use{f->
+            f.store.saveCharacter(f.copy.id,null,"林栀","虚构同学，喜欢读书")
+            f.stageTwo="林栀读书。";val thread=f.send("旧故事一")
+            f.stageTwo="林栀收好书包。";f.send("旧故事二",thread)
+            assertEquals(2,f.requests.size)
+            f.store.setStateEnabled(f.copy.id,true)
+            f.repo.saveStateSchema(f.repo.stateBaseline(thread).schema,schema)
+            f.stageOne=extraction(change(value=7).put("evidence","不再要求逐字证据"))
+            f.stageTwo="林栀微笑。";f.send("本轮待写",thread)
+            val payload=f.payload()
+            assertEquals(2,payload.getJSONArray("completedTurns").length())
+            assertTrue(payload.toString().contains("虚构同学，喜欢读书"))
+            assertFalse(payload.toString().contains("本轮待写"))
+            assertFalse(payload.has("overviews"))
+            assertEquals(7,f.state(thread).getInt("计数"))
+        }
+    }
+
+    @Test fun invalidSchemaTargetLockedDuplicateOrTruncatedPacketKeepsDraftAndNoState()=runBlocking{
+        val invalid=listOf(
+            extraction(change(target="角色:幽灵")) to "stop",
+            extraction(change(path="/不存在")) to "stop",
+            extraction(change(path="/体况",value="疲惫")) to "stop",
+            extraction(change(value="不是数字")) to "stop",
+            extraction(change(),change()) to "stop",
+            extraction(change()) to "length")
+        for((packet,reason)in invalid)Fixture().use{f->
+            f.initialize()
+            val draft="草稿保留"
+            f.repo.saveEditor(LocalAiEditor(null,draft,CreativeInput()))
+            f.stageOne=packet;f.stageOneReason=reason
+            val error=runCatching{f.repo.ask(draft,null,null).collect{}}.exceptionOrNull()
+            assertTrue(error is ApiError)
+            assertEquals(1,f.requests.size)
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
+            assertEquals("{}",f.state().toString())
+            assertEquals(draft,f.repo.editor().draft)
+        }
+    }
+
+    @Test fun firstProseFailureCancelsStagedInitializationAndRetainsDraft()=runBlocking{
+        Fixture().use{f->
+            f.initialize()
+            val draft="初始草稿"
+            f.repo.saveEditor(LocalAiEditor(null,draft,CreativeInput()))
+            f.stageOne=extraction(change(value=2))
+            f.stageTwo=prose("  ")
+            f.onProse={assertEquals(2,runBlocking{f.state()}.getInt("计数"))}
+            assertTrue(runCatching{f.repo.ask(draft,null,null).collect{}}.exceptionOrNull() is ApiError)
+            assertEquals(2,f.requests.size)
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
+            assertEquals("{}",f.state().toString())
+            assertEquals(draft,f.repo.editor().draft)
+            f.stageTwo = "林栀点头。"
+            val retry = f.send(draft)
+            assertEquals(2, f.state(retry).getInt("计数"))
+            assertEquals(2, f.repo.history(retry).size)
+        }
+    }
+
+    @Test fun stoppingBetweenStateAndProseDiscardsOnlyTheTemporaryValues() = runBlocking {
+        Fixture().use { f ->
+            f.initialize(manual = true)
+            f.stageOne = extraction(change(value = 9))
+            val draft = "未发送的草稿"
+            f.repo.saveEditor(LocalAiEditor(null, draft, CreativeInput()))
+            f.repo.ask(draft, null, null).first {
+                it.optString("recoveryNotice").contains("正在生成正文")
+            }
+            assertEquals(1, f.requests.size)
+            assertEquals(1, f.state().getInt("计数"))
+            assertEquals(draft, f.repo.editor().draft)
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
+            val thread = f.send(draft)
+            assertEquals(9, f.state(thread).getInt("计数"))
+        }
+    }
+
+    @Test fun interruptedProseKeepsPartialTextButDiscardsGeneratedStateAndNextCallRegenerates()=runBlocking{
+        Fixture().use{f->
+            f.initialize()
+            f.stageOne=extraction(change(value=1))
+            f.stageTwo="林栀完成第一轮。";val thread=f.send("第一轮")
+            f.stageOne=extraction(change(value=2))
+            f.stageTwo="未完成的第二轮正文";f.stageTwoReason="length"
+            f.onProse={assertEquals(2,runBlocking{f.state(thread)}.getInt("计数"))}
+            f.send("第二轮",thread)
+            assertFalse(f.repo.history(thread).last().complete)
+            assertEquals(1,f.state(thread).getInt("计数"))
+            f.onProse={}
+            f.stageOne=extraction(change(value=3))
+            f.stageTwo="完整第三轮";f.stageTwoReason="stop"
+            f.send("第三轮",thread)
+            assertEquals(3,f.state(thread).getInt("计数"))
+            assertFalse(f.payload().toString().contains("未完成的第二轮正文"))
+            assertEquals(3,f.extractRequests().size)
+        }
+    }
+
+    @Test fun activeGeneratedSnapshotCannotContaminateManualEditOrOtherChapter()=runBlocking{
+        Fixture().use{f->
+            f.initialize(manual=true)
+            f.stageOne=extraction(change(value=2))
+            f.stageTwo="第一轮完整正文";val thread=f.send("第一轮")
+            val before=f.repo.stateBaseline(thread)
+            f.stageOne=extraction(change(value=9))
+            f.stageTwo="本轮没有完整";f.stageTwoReason="length"
+            f.onProse={runBlocking{
+                val staged=f.repo.stateBaseline(thread)
+                assertEquals(9,JSONObject(staged.owners.single().snapshot.json).getInt("计数"))
+                assertFalse(JSONObject(f.repo.stateBaseline(null).owners.single().snapshot.json).has("计数"))
+                val failure=runCatching{f.repo.saveState(thread,staged,staged.owners.single(),mapOf("/地点" to "操场"))}.exceptionOrNull()
+                assertEquals(409,(failure as? ApiError)?.status)
+            };Unit}
+            f.send("第二轮",thread)
+            assertEquals(JSONObject(before.owners.single().snapshot.json).getInt("计数"),f.state(thread).getInt("计数"))
+            assertEquals("图书馆",f.state(thread).getString("地点"))
+        }
+    }
+
+    @Test fun rollbackInvalidatesDependentLaterChapterStateWithoutDeletingItsRawStory()=runBlocking{
+        for(recall in listOf(false,true))Fixture().use{f->
+            f.initialize()
+            f.store.updateCopy(f.copy.id,f.copy.name,recall)
+            val repo=CreativeRepository(f.store,f.model,f.copy.copy(recall=recall))
+            f.stageOne=extraction(change(value=1));f.stageTwo="前章完整正文。"
+            repo.ask("前章",null,null).collect{}
+            val prior=f.store.threads(f.copy.id).single().id
+            val old=repo.history(prior)
+            f.stageOne=extraction(change(value=2));f.stageTwo="后章完整正文。"
+            repo.ask("后章",null,null).collect{}
+            val later=f.store.threads(f.copy.id).last().id
+            assertEquals(2,JSONObject(repo.stateBaseline(later).owners.single().snapshot.json).getInt("计数"))
+            repo.rollback(prior,old.first().id!!,old.last().id!!,LocalAiEditor(prior,""))
+            assertEquals("后章完整正文。",repo.history(later).last().text)
+            val restored=JSONObject(repo.stateBaseline(later).owners.single().snapshot.json)
+            if(recall)assertFalse(restored.has("计数")) else assertEquals(2,restored.getInt("计数"))
+        }
+    }
+
+    @Test fun changingProfileAfterFirstVisibleProseKeepsBodyButDoesNotConfirmStaleState()=runBlocking{
+        Fixture().use{f->
+            f.initialize()
+            f.stageOne=extraction(change(value=2))
+            f.stageTwo="林栀完成正文。"
+            var changed=false
+            f.repo.ask("继续",null,null).collect{event->
+                if(event.has("delta")&&!changed){
+                    changed=true
+                    val role=f.store.characters(f.copy.id).single()
+                    f.store.saveCharacter(f.copy.id,role.id,role.name,"生成期间已修改的角色设定")
+                }
+            }
+            val thread=f.store.threads(f.copy.id).single().id
+            assertTrue(changed)
+            assertTrue(f.repo.history(thread).last().complete)
+            assertEquals("{}",f.state(thread).toString())
+        }
+    }
+
+    @Test fun processReopenClearsOnlyOrphanedSnapshotAttemptAndPreservesManualValue()=runBlocking{
+        Fixture().use{f->
+            f.initialize(manual=true)
+            val baseline=f.repo.stateBaseline(null)
+            val guard=StatePlanGuard(baseline,0,requireNotNull(f.store.memoryCycle(f.copy.id)),f.copy.recall,
+                f.store.overviewReset().version,false,f.store.contactRevision(f.copy.id),f.store.plotCopy())
+            val work=f.store.prepareGeneratedState(f.copy.id,null,guard)
+            f.store.stageGeneratedState(f.copy.id,null,guard,work,listOf(StatePlanChange("角色:林栀","/计数","set",9)))
+            assertEquals(9,f.state().getInt("计数"))
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
+            f.store.close()
+            // The pending generated rows were discarded; the older manual pending
+            // record is not linked to the abandoned attempt.
+            assertEquals(1,f.state().getInt("计数"))
+            assertEquals("健康",f.state().getString("体况"))
+        }
+    }
+
+    @Test fun switchingSchemaMemoryOrCopyOrEditingRoleDuringGenerationRejectsStaleSnapshot()=runBlocking{
+        for(action in 0..3)Fixture().use{f->
+            f.initialize()
+            val draft="原始草稿"
+            f.repo.saveEditor(LocalAiEditor(null,draft,CreativeInput()))
+            f.stageOne=extraction(change())
+            f.onPlan={runBlocking{
+                when(action){
+                    0->f.repo.saveStateSchema(schema,StateSchema(listOf(location,locked)))
+                    1->f.store.setStateEnabled(f.copy.id,false)
+                    2->f.store.createAndSelect("其他副本",false)
+                    else->{val role=f.store.characters(f.copy.id).single()
+                        f.store.saveCharacter(f.copy.id,role.id,role.name,"用户更改角色设定")}
+                }
+            };Unit}
+            val result=runCatching{f.repo.ask(draft,null,null).collect{}}
+            assertEquals(409,(result.exceptionOrNull() as? ApiError)?.status)
+            assertEquals(1,f.requests.size)
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
+            assertFalse(f.state().has("计数"))
+            assertEquals(draft,f.repo.editor().draft)
+        }
+    }
+
+    @Test fun zeroOrReadOnlyFieldsStillRequireStructuredEmptyStateAndMemoryOffOneRequest()=runBlocking{
+        for(fields in listOf(StateSchema(emptyList()),StateSchema(listOf(locked))))Fixture().use{f->
+            f.initialize(fields)
+            val native=JSONObject(currentStateSchema(f.repo.stateBaseline(null))).getJSONObject("properties").getJSONObject("stateChanges")
+            assertEquals(0,native.getInt("maxItems"))
+            f.stageOne=extraction()
+            f.send("继续")
+            assertEquals(2,f.requests.size)
+            assertEquals(1,f.extractRequests().size)
+        }
+        Fixture().use{f->
+            f.store.saveCharacter(f.copy.id,null,"林栀","虚构同学")
+            f.send("记忆关闭")
+            assertEquals(1,f.requests.size)
+            assertTrue(f.extractRequests().isEmpty())
+            assertFalse(f.requests.single().fixtureSystem().contains(CURRENT_STATE_RULE))
+        }
+    }
+
+    @Test fun pureStateInquiryAlwaysGeneratesThenUsesConfirmedActualSnapshot()=runBlocking{
+        Fixture().use{f->
+            f.initialize(StateSchema.characterDefaults())
+            f.stageOne=extraction(change(path="/穿着",value="蓝外套"))
+            f.stageTwo="我穿着蓝外套。"
+            val input=CreativeInput(true,"","你穿什么？")
+            f.repo.ask(input.message(),null,input).collect{}
+            assertEquals(2,f.requests.size)
+            assertTrue("本轮状态查询" in f.requests.last().fixtureSystem())
+            assertTrue("蓝外套" in f.requests.last().fixtureSystem())
+            assertFalse("stateChanges" in f.requests.last().fixtureSystem())
+            val thread=f.store.threads(f.copy.id).single().id
+            assertEquals("蓝外套",f.state(thread).getString("穿着"))
+        }
+    }
+
+    @Test fun newStateDecoderValidatesOnlyDynamicBusinessFieldsAndIgnoresOldEvidenceText(){
+        val owner=StateOwner("fiction","林栀",StateScope.Role,StateSnapshot())
+        val baseline=StateBaseline(schema,listOf(owner))
+        val valid=inspectCurrentStateChanges(extraction(change().put("evidence","不存在的引文也不再作为状态协议")),baseline)
+        assertEquals(1,valid.plan!!.changes.size)
+        assertEquals("2",valid.plan!!.changes.single().value.toString())
+        assertNotNull(inspectCurrentStateChanges(extraction(change().put("evidence",JSONObject.NULL)),baseline).plan)
+        assertEquals(0,inspectCurrentStateChanges("[]",baseline).plan!!.changes.size)
+        val schemaJson=JSONObject(currentStateSchema(baseline))
+        assertFalse(schemaJson.toString().contains("evidence"))
+        assertFalse(schemaJson.toString().contains("statePlan"))
+        val failures=listOf(
+            extraction(change(target="不存在")) to StatePlanIssue.Target,
+            extraction(change(path="/不存在")) to StatePlanIssue.Path,
+            extraction(change(path="/体况",value="错误")) to StatePlanIssue.Locked,
+            extraction(change(),change()) to StatePlanIssue.Duplicate,
+            extraction(change(value="坏值")) to StatePlanIssue.Type,
+            extraction(change().put("op","replace")) to StatePlanIssue.Operation)
+        for((raw,issue)in failures)assertEquals(issue,inspectCurrentStateChanges(raw,baseline).issue)
+    }
+
+    @Test fun completedHistoryContextRespectsCopyChapterAndRecallCutoffs()=runBlocking{
+        for(recall in listOf(false,true)) Fixture().use{f->
+            f.store.saveCharacter(f.copy.id,null,"林栀","虚构角色")
+            f.stageTwo="早章原文标记。";f.send("早章")
+            f.stageTwo="中章原文标记。";val current=f.send("中章")
+            f.stageTwo="未来章原文标记。";f.send("未来章")
+            val other=f.store.createChapterCopy("其他副本",false)
+            f.store.saveCharacter(other,null,"林栀","其他副本角色")
+            val outside=CreativeRepository(f.store,f.model,CreativeCopy(other,"其他副本",false))
+            f.stageTwo="其他副本秘密标记。";outside.ask("其他副本",null,null).collect{}
+            f.store.select(f.copy.id)
+            f.store.updateCopy(f.copy.id,f.copy.name,recall)
+            f.store.setStateEnabled(f.copy.id,true)
+            val selected=CreativeRepository(f.store,f.model,f.copy.copy(recall=recall))
+            f.stageOne=extraction();f.stageTwo="中章继续。"
+            selected.ask("中章新输入",current,null).collect{}
+            val raw=f.payload().toString()
+            assertTrue(raw.contains("中章原文标记"))
+            assertEquals(recall,raw.contains("早章原文标记"))
+            assertFalse(raw.contains("未来章原文标记")||raw.contains("其他副本秘密标记")||raw.contains("中章新输入"))
+        }
+    }
+
+    @Test fun captureGeneratedWiresForRealModel()=runBlocking{
+        for(old in listOf(true,false))Fixture().use{f->
+            f.store.saveCharacter(f.copy.id,null,"林栀","虚构同学，喜欢读书，平时穿浅蓝校服。")
+            var thread:String?=null
+            if(old){
+                f.stageTwo="林栀穿着蓝色外套，在图书馆读书。";thread=f.send("旧轮一")
+                f.stageTwo="林栀换上白色针织衫。她吃完苹果，开始整理书包。";f.send("旧轮二",thread)
+            }
+            f.store.setStateEnabled(f.copy.id,true)
+            val before=f.repo.stateBaseline(thread)
+            f.stageOne=if(old)extraction(change(path="/穿着",value="白色针织衫"),change(path="/位置",value="图书馆"),
+                change(path="/饮食记录",value=JSONArray().put("苹果")),change(path="/正在做的事",value="整理书包"))
+                else extraction(change(path="/穿着",value="浅蓝校服"))
+            f.stageTwo="林栀微笑着看向我。"
+            val first=CreativeInput(true,"",if(old)"我们继续散步吧。" else "你好，今天过得怎么样？")
+            f.repo.ask(first.message(),thread,first).collect{}
+            val firstThread=thread?:f.store.threads(f.copy.id).single().id
+            val after=f.state(firstThread)
+            val firstRequestCount=f.requests.size
+            f.stageOne=extraction()
+            f.stageTwo="林栀继续读书。"
+            val next=CreativeInput(true,"","那我们继续聊聊吧。")
+            f.repo.ask(next.message(),firstThread,next).collect{}
+            val proof=JSONObject().put("requests",JSONArray(f.requests)).put("nativeSchema",JSONObject(currentStateSchema(before)))
+                .put("before",JSONObject(before.owners.single().snapshot.json)).put("after",after)
+                .put("firstRequestCount",firstRequestCount)
+                .put("history",JSONArray(f.repo.history(firstThread).map{JSONObject().put("role",it.role).put("text",it.text)}))
+            File(base.cacheDir,if(old)"generated-state-old-app-proof.json" else "generated-state-fresh-app-proof.json")
+                .writeText(proof.toString())
+        }
+    }
+
+    @Test fun actualLocalQwenFreshOldAndContinuingGeneratedStateWireReplay()=runBlocking{
+        org.junit.Assume.assumeTrue("Requires four untouched fictional local Qwen captures",
+            InstrumentationRegistry.getArguments().getString("generatedQwenReplay")=="1")
+        fun capture(case:String,stage:String,kind:String)=JSONObject(File(base.cacheDir,
+            "generated-qwen-$case-$stage-$kind.json").readText(Charsets.UTF_8))
+        fun canonical(value:Any?):Any?=when(value){
+            is JSONObject->value.keys().asSequence().sorted().associateWith{canonical(value.get(it))}
+            is JSONArray->(0 until value.length()).map{canonical(value.get(it))}
+            else->value
+        }
+        for(case in listOf("old","fresh","continuous","initial-explicit"))Fixture().use{f->
+            val profile=if(case=="initial-explicit")"虚构同学，喜欢读书。故事开始时林栀在图书馆靠窗座位，穿浅蓝校服，随身带一本诗集。"
+                else "虚构同学，喜欢读书，平时穿浅蓝校服。"
+            f.store.saveCharacter(f.copy.id,null,"林栀",profile)
+            var thread:String?=null
+            if(case=="old"){
+                f.stageTwo="林栀穿着蓝色外套，在图书馆读书。";thread=f.send("旧轮一")
+                f.stageTwo="林栀换上白色针织衫。她吃完苹果，开始整理书包。";f.send("旧轮二",thread)
+            }
+            f.store.setStateEnabled(f.copy.id,true)
+            if(case=="continuous"){
+                f.stageOne=extraction(change(path="/穿着",value="浅蓝校服"))
+                f.stageTwo="林栀微笑着看向我。"
+                val initial=CreativeInput(true,"","你好，今天过得怎么样？")
+                f.repo.ask(initial.message(),null,initial).collect{}
+                thread=f.store.threads(f.copy.id).single().id
+            }
+            val before=f.repo.stateBaseline(thread)
+            val stateRequest=capture(case,"state","request")
+            assertEquals(canonical(JSONObject(currentStateSchema(before))),canonical(stateRequest.getJSONObject("format")))
+            val stateResponse=capture(case,"state","response")
+            f.stageOne=stateResponse.getJSONObject("message").getString("content")
+            f.stageOneReason=stateResponse.getString("done_reason")
+            val changes=inspectCurrentStateChanges(f.stageOne,before).plan?.changes
+            assertNotNull("Actual local model state shape",changes)
+            assertEquals("stop",f.stageOneReason)
+            val expected=prepareCurrentStateCommit(before,requireNotNull(changes))
+            assertNull(expected.problem)
+            val expectedState=JSONObject(expected.writes.singleOrNull()?.next ?: before.owners.single().snapshot.json)
+            val proseResponse=capture(case,"prose","response")
+            f.stageTwo=proseResponse.getJSONObject("message").getString("content")
+            f.stageTwoReason=proseResponse.getString("done_reason")
+            val oldCount=thread?.let{f.repo.history(it).size}?:0
+            f.onProse={runBlocking{
+                assertEquals(canonical(expectedState),canonical(f.state(thread)))
+                assertEquals(oldCount,thread?.let{f.repo.history(it).size}?:0)
+            };Unit}
+            val input=CreativeInput(true,"",when(case){
+                "old"->"我们继续散步吧。"
+                "fresh","initial-explicit"->"你好，今天过得怎么样？"
+                else->"那我们继续聊聊吧。"
+            })
+            f.repo.ask(input.message(),thread,input).collect{}
+            assertEquals(canonical(stateRequest.getJSONArray("messages")),canonical(f.extractRequests().last().getJSONArray("messages")))
+            assertEquals(canonical(capture(case,"prose","request").getJSONArray("messages")),canonical(f.requests.last().getJSONArray("messages")))
+            assertFalse(f.requests.last().has("response_format"))
+            val id=thread?:f.store.threads(f.copy.id).single().id
+            val saved=f.repo.history(id).last()
+            assertTrue(saved.complete)
+            assertEquals(canonical(expectedState),canonical(f.state(id)))
+            val narrative=QuickNarrativeOutput(legacy=true).let{it.accept(f.stageTwo)+it.finish()}
+            assertEquals(narrative.filterNot(Char::isWhitespace),saved.text.filterNot(Char::isWhitespace))
+            val proof=JSONObject().put("requests",JSONArray(f.requests)).put("state",f.state(id))
+                .put("body",saved.text).put("complete",saved.complete)
+            File(base.cacheDir,"generated-qwen-$case-replay-proof.json").writeText(proof.toString())
+        }
+    }
+
+    @Test fun migration32PreservesOldRowsAndAddsOnlyAttemptAnchor(){
+        Fixture().use{f->
+            android.database.sqlite.SQLiteDatabase.create(null).use{db->
+                db.setForeignKeyConstraintsEnabled(true)
+                db.execSQL("CREATE TABLE copies(id TEXT PRIMARY KEY)")
+                db.execSQL("CREATE TABLE threads(id TEXT PRIMARY KEY,copy_id TEXT REFERENCES copies(id),story_order INTEGER)")
+                db.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY,thread_id TEXT REFERENCES threads(id),role TEXT,body TEXT,complete INTEGER)")
+                CreativeStoryState.create(db)
+                db.execSQL("ALTER TABLE creative_story_state ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("INSERT INTO copies VALUES('copy')")
+                db.execSQL("INSERT INTO threads VALUES('chapter','copy',1)")
+                db.execSQL("INSERT INTO messages VALUES(1,'chapter','user','原始输入',1),(2,'chapter','assistant','原始正文',1)")
+                db.execSQL("INSERT INTO creative_story_state(copy_id,thread_id,reply_id,owner_id,changes) VALUES(?,?,?,?,?)",
+                    arrayOf("copy","chapter",2,"role","{\"count\":2}"))
+                HistoryState.create(db)
+                f.store.onUpgrade(db,32,33)
+                assertEquals(listOf("原始输入","原始正文"),db.queryList("SELECT body FROM messages ORDER BY id"){getString(0)})
+                assertEquals("{\"count\":2}",db.queryList("SELECT changes FROM creative_story_state"){getString(0)}.single())
+                assertEquals(0,db.queryList("SELECT COUNT(*) FROM creative_generated_state_attempts"){getInt(0)}.single())
+                assertTrue(db.queryList("SELECT snapshot_attempt FROM creative_story_state"){isNull(0)}.single())
+            }
+        }
+    }
+}

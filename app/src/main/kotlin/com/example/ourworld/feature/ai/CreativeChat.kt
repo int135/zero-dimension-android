@@ -32,6 +32,8 @@ import com.example.write.writeBodyStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -128,6 +131,11 @@ internal fun Chat(
     }
     var reply by remember(repository) { mutableStateOf("") }
     var error by remember(repository) { mutableStateOf<String?>(null) }
+    val diagnostic = remember(repository, editor) { StateJsonSession() }
+    DisposableEffect(diagnostic) { onDispose { diagnostic.clear() } }
+    LaunchedEffect(diagnostic) {
+        repository.overviewChanges.drop(1).collect { diagnostic.clear() }
+    }
     var memoryOn by remember(repository) { mutableStateOf<Boolean?>(null) }
     var dormantMemory by remember(repository) { mutableStateOf(false) }
     var showStoryLibrary by remember(repository) { mutableStateOf(false) }
@@ -161,6 +169,7 @@ internal fun Chat(
     LaunchedEffect(editor, editorRetry) {
         try {
             val saved = repository.editor()
+            if (thread != saved.thread) diagnostic.clear()
             messages = saved.thread?.let { repository.history(it) }.orEmpty()
             thread = saved.thread
             restoreComposer(saved)
@@ -190,6 +199,7 @@ internal fun Chat(
     }
 
     fun reset() {
+        diagnostic.clear()
         thread = null
         messages = emptyList()
         draft = ""
@@ -204,6 +214,7 @@ internal fun Chat(
     fun startNewThread() = reset()
 
     fun openThread(item: AiThread) {
+        diagnostic.clear()
         updating = true
         error = null
         scope.launch {
@@ -234,6 +245,8 @@ internal fun Chat(
             else checkNotNull(structuredInput).message()
 
         val previousEditor = LocalAiEditor(thread, draft, creativeInput)
+        val diagnosticRequest = diagnostic.begin()
+        val diagnosticOverviewVersion = repository.overviewChanges.value
         focus.clearFocus()
         val previous = messages
         messages = previous + AiMessage("user", question, splitInput = structuredInput?.split == true)
@@ -246,7 +259,11 @@ internal fun Chat(
             var stateProblem: String? = null
             try {
                 repository.saveEditor(previousEditor)
-                val response = repository.ask(question, thread, structuredInput, keepDraft = continuing) { stateProblem = it }
+                val response = repository.ask(question, thread, structuredInput, keepDraft = continuing,
+                    onStateDiagnostic = { result ->
+                        if (repository.overviewChanges.value == diagnosticOverviewVersion)
+                            diagnostic.record(diagnosticRequest, result)
+                    }) { stateProblem = it }
                 response.takeWhile { event ->
                     if (event.has("error")) throw ApiError(502, event.getString("error"))
                     event.optString("threadId").takeIf(String::isNotEmpty)?.let {
@@ -302,6 +319,7 @@ internal fun Chat(
     fun rollback(choice: RollbackChoice) {
         val source = repository
         if (thread != choice.thread || request != null || updating || hasQuestion) return
+        diagnostic.clear()
         focus.clearFocus()
         error = null
         rollbackChoice = null
@@ -340,6 +358,7 @@ internal fun Chat(
     fun leaveEditor(action: () -> Unit) {
         // 在返回（含系统返回）及切换副本前，先等生成收尾，再保存还原后的输入。
         if (updating) return
+        diagnostic.clear()
         if (!editorReady) {
             action()
             return
@@ -369,6 +388,7 @@ internal fun Chat(
             val enabled = repository.stateEnabled()
             dormantMemory = !enabled && repository.hasDormantMemory()
             memoryOn = enabled
+            if (!enabled) diagnostic.clear()
         } catch (failure: Exception) { showError(failure) }
     }
     // 复用当前副本的角色编辑器，关闭后继续原会话并保留草稿。
@@ -431,7 +451,15 @@ internal fun Chat(
             }
             if (streamingText.isNotEmpty()) item { ChatMessage(AiMessage("assistant", streamingText)) }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { problem ->
+            if (diagnostic.latest != null && request == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(problem, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    AiToolButton(R.drawable.ic_state_json, "查看本轮状态 JSON", canUseActions,
+                        onClick = diagnostic::show, modifier = Modifier.testTag("creative.state-json-error"))
+                }
+            } else Text(problem, color = MaterialTheme.colorScheme.error)
+        }
         (recoveryNotice ?: memoryNotice)?.let { notice ->
             Text(notice, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -467,6 +495,7 @@ internal fun Chat(
                 })
                 com.example.write.RoleMemoryTool(memoryOn, canUseActions, "creative.role-memory",
                     "主线当前副本", onInspect = { inspectMemory = true }, dormant = dormantMemory) { enabled ->
+                    diagnostic.clear()
                     updating = true
                     error = null
                     scope.launch {
@@ -491,6 +520,7 @@ internal fun Chat(
                     onCustomize = { focus.clearFocus(); customContinuation = true },
                     onRoles = { focus.clearFocus(); editRoles = true },
                     onStory = { focus.clearFocus(); showStoryLibrary = true },
+                    onStateJson = if (diagnostic.latest != null) diagnostic::show else null,
                 )
                 if(!compact) Spacer(Modifier.weight(1f))
                 AiToolButton(R.drawable.ic_plot_quote,"参考概要",canUseActions,onClick={focus.clearFocus();showUsedPlot=true},
@@ -506,11 +536,15 @@ internal fun Chat(
         )
     }
 
+    if (diagnostic.opened) diagnostic.latest?.let { StateJsonDialog(it, diagnostic::close) }
+
     if(showUsedPlot) {
+        val reset by repository.overviewChanges.collectAsState()
         var reference by remember(repository,thread){mutableStateOf<PlotReference?>(null)}
         var loading by remember(repository,thread){mutableStateOf(true)}
         var failed by remember(repository,thread){mutableStateOf(false)}
-        LaunchedEffect(repository,thread) {
+        LaunchedEffect(repository,thread,reset) {
+            loading=true;reference=null
             try { reference=thread?.let { repository.usedPlot(it) } }
             catch(e:CancellationException){throw e}
             catch(_:Exception){failed=true}
@@ -576,13 +610,17 @@ internal fun Chat(
             clear = { legacy -> repository.clearStory(thread, legacy) },
             source = { direction -> repository.continuationSource(thread, direction) },
             validate = { story -> repository.checkContinuation(story, thread) },
-            generate = repository::generateStoryTurn,
+            generate = { turn ->
+                diagnostic.clear()
+                repository.generateStoryTurn(turn)
+            },
             save = { story ->
                 if (manuscript != null) {
                     repository.checkContinuation(story, thread)
                     saveChapterContinuation(story)
                 } else {
                     val adopted = repository.acceptChatContinuation(story, thread)
+                    diagnostic.clear()
                     // The insert is already committed; a refresh failure must not prompt a duplicate adoption.
                     thread = adopted
                     try {
@@ -706,6 +744,7 @@ internal fun Chat(
                     scope.launch {
                         try {
                             repository.delete(item.id)
+                            diagnostic.clear()
                             overview = overview?.let { it.copy(threads = it.threads.filterNot { entry -> entry.id == item.id }) }
                             if (thread == item.id) reset()
                             deleting = null

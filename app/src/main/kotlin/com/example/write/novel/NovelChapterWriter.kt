@@ -171,7 +171,7 @@ internal class NovelChapterWriter(
     suspend fun write(window: NovelWindow, onProgress: (NovelProgress) -> Unit = {}): NovelChapterPreview {
         val groups = withContext(Dispatchers.Default) { novelBatches(window, online) }
         val steps = steps(groups)
-        val previous = earlierTail(window.previous?.text.orEmpty(), budget.tail)
+        val previous = window.previous?.text.orEmpty()
         val notes = mutableListOf<String>()
         var done = 0
         if (groups.size > 1) {
@@ -199,7 +199,7 @@ internal class NovelChapterWriter(
             val last = idx == groups.lastIndex
             val label = if (steps == 1) "撰写小说章节" else "撰写正文 ${idx + 1} / ${groups.size}"
             onProgress(NovelProgress(label, done, steps))
-            val context = if (first) previous else earlierTail(body.toString(), budget.tail)
+            val context = if (first) previous else body.toString()
             val input = input(group,
                 "上一段已写正文（仅承接，勿重写）" to context,
                 "上批接续纪要（勿重写）" to notes.getOrNull(idx - 1).orEmpty(),

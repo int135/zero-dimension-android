@@ -96,6 +96,8 @@ private fun WriteApp(
 ) {
     val app = LocalContext.current.applicationContext
     val store = remember(app) { WorkspaceStore(app) }
+    val plotNotices=remember(app){ com.example.ourworld.feature.ai.CreativeStore.get(app).plotThresholdNotices }
+    com.example.ourworld.feature.ai.PlotThresholdDialog(plotNotices)
     val shelf = rememberSaveableStateHolder()
     // 三个主页共享同一个返回栈入口，从工具页返回时保留之前点选的栏目。
     var homeTab by rememberSaveable { mutableStateOf(HomeTab.WORKS) }

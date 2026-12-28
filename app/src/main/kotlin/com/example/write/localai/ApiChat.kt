@@ -3,6 +3,7 @@ package com.example.write.localai
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.core.data.ApiIssue
 import com.example.ourworld.core.data.LocalModelMessage
+import com.example.ourworld.core.data.PublicReplyObservation
 import java.io.BufferedReader
 import java.io.FilterInputStream
 import java.io.IOException
@@ -43,6 +44,7 @@ internal class ApiChat(
         timeoutMillis: Int,
         jsonOutput: Boolean,
         streaming:Boolean=true,
+        onPublicReply: ((PublicReplyObservation) -> Unit)? = null,
     ): Flow<ApiEvent> = flow {
         if (!profile.online(false)) throw ApiError(403, "尚未启用 API。")
         val url = URL(chatEndpoint(profile.address))
@@ -87,9 +89,10 @@ internal class ApiChat(
                     val status = connection.responseCode
                     if (status !in 100..599) throw IOException()
                     evidence.http = status
+                    onPublicReply?.invoke(PublicReplyObservation.Http(status))
                     if (status !in 200..299) throw serviceError(status, connection)
                     LimitedResponse(connection.inputStream).bufferedReader(Charsets.UTF_8).use { reader ->
-                        parse(reader, evidence) { emit(it) }
+                        parse(reader, evidence, onPublicReply) { emit(it) }
                     }
                 } finally {
                     cleanup.cancel()
@@ -114,7 +117,11 @@ internal class ApiChat(
         }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun parse(reader: BufferedReader, evidence: ResponseEvidence, send: suspend (ApiEvent) -> Unit) {
+    private suspend fun parse(
+        reader: BufferedReader, evidence: ResponseEvidence,
+        onPublicReply: ((PublicReplyObservation) -> Unit)?,
+        send: suspend (ApiEvent) -> Unit,
+    ) {
         var reason: String? = null
         var hasText = false
         val leadingWhitespace = StringBuilder()
@@ -187,9 +194,19 @@ internal class ApiChat(
             // n is never requested: keep choice zero, even if an intermediary reorders alternatives.
             val choice=(0 until choices.length()).mapNotNull { choices.optJSONObject(it) }
                 .firstOrNull { it.optInt("index",-1)==0 } ?: choices.optJSONObject(0)?.takeUnless { it.has("index") } ?: continue
+            // Observe only the selected public text. Empty/whitespace-only replies and
+            // errors can otherwise be rejected before emitting the normal text event.
+            val observedReason = choice.opt("finish_reason") as? String
+            observedReason?.let { onPublicReply?.invoke(PublicReplyObservation.Finish(it)) }
             val delta=choice.optJSONObject("delta")
             val part=publicPart(delta,"delta")
             val snapshot=publicPart(choice.optJSONObject("message"),"message")
+            // A rejected/filtered terminal frame does not become public text in the
+            // existing reply path. Keep its reason and any earlier available prefix.
+            if (observedReason == null || observedReason in setOf("stop", "length")) {
+                part?.let { onPublicReply?.invoke(PublicReplyObservation.Delta(it)) }
+                snapshot?.let { onPublicReply?.invoke(PublicReplyObservation.Snapshot(it)) }
+            }
             if(choice.has("text") && !choice.isNull("text")) otherFormat=true
             reason=choice.opt("finish_reason") as? String ?: reason
             evidence.reason = reason

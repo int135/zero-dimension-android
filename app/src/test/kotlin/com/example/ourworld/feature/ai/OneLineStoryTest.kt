@@ -32,7 +32,12 @@ class OneLineStoryTest {
         assertEquals(1000, storyTarget("1000"))
         assertEquals(30_000, storyTarget("30000"))
         assertEquals(3, hanCount("词 句。𠀀，abc😀 12？"))
-        assertTrue(runCatching { StoryDraft(direction.repeat(50), 1000) }.isFailure)
+        val longDirection = direction.repeat(50)
+        val longSource = source.copy(facts = "完整上游设定。".repeat(8000))
+        val full = StoryDraft(longDirection, 1000, source = longSource)
+        assertEquals(longDirection, full.seed)
+        assertEquals(longSource, full.source)
+        assertEquals(full, decodeStory(encodeStory(full)))
     }
 
     @Test fun firstRequestIsProseAndEachChunkKeepsCanonAndRespectsNewCount() = runBlocking {
@@ -50,8 +55,8 @@ class OneLineStoryTest {
                 assertTrue(DEFAULT_PROSE_LAYOUT in request.instruction)
                 assertTrue("以用户本人为“我”的第一人称视角叙述" in request.instruction)
                 assertTrue("非必要一律用角色名指代" in request.instruction)
-                if (calls > 0) assertTrue(request.prompt.contains(saved.body.takeLast(20)))
-                if (calls > 3) assertFalse(request.prompt.contains(saved.parts.first()))
+                if (calls > 0) assertTrue(request.prompt.contains(saved.body))
+                if (calls > 3) assertTrue(request.prompt.contains(saved.parts.first()))
                 val amount = request.size()
                 if (amount == target - saved.count) assertTrue(request.prompt.contains("不必收束全章或全书"))
                 prose(amount, ++calls)

@@ -19,7 +19,10 @@ internal data class CastRequest(
 internal data class CastSource(val existing: List<CreativeCharacter>, val world: String, val story: String)
 
 // 同一套校验用于预览和最终事务。生成的角色不能缺少人设，重名不覆盖原角色。
-internal fun checkedCast(drafts: List<CastDraft>, existing: List<String>): List<CastDraft> {
+internal fun checkedCast(drafts: List<CastDraft>, existing: List<String>): List<CastDraft> =
+    validateCast(drafts, existing, preview = false)
+
+private fun validateCast(drafts: List<CastDraft>, existing: List<String>, preview: Boolean): List<CastDraft> {
     if (drafts.size !in 1..20) throw ApiError(422, "请选择 1 至 20 个角色")
     val names = existing.mapTo(mutableSetOf()) { it.trim().lowercase() }
     return drafts.map { draft ->
@@ -29,9 +32,13 @@ internal fun checkedCast(drafts: List<CastDraft>, existing: List<String>): List<
             throw ApiError(422, "请填写 1 至 40 字的单行角色名")
         if (!names.add(name.lowercase())) throw ApiError(409, "「$name」重名，请改名或取消勾选")
         if (profile.isBlank()) throw ApiError(422, "请补充「$name」的角色设定")
-        if (profile.length > CREATIVE_CHARACTER_PROFILE_LIMIT || estimateCreativeTokens(profile) > 1200)
-            throw ApiError(422, "「$name」的角色设定过长，请精简")
-        CastDraft(name, profile)
+        if (characterProfileLength(draft.profile) > CREATIVE_CHARACTER_PROFILE_LIMIT) {
+            if (!preview) requireCharacterProfileFits(draft.profile, name)
+            // An oversize, otherwise valid model draft is visible for editing, never silently clipped or persisted.
+            if (draft.profile.length > 3600 || estimateCreativeTokens(draft.profile) > 1200)
+                throw ApiError(422, "「$name」的角色设定超出预览范围，请重试（最多保存 600 字）")
+        }
+        CastDraft(name, if (preview) draft.profile else profile)
     }
 }
 
@@ -62,20 +69,18 @@ private fun castPrompt(request: CastRequest, source: CastSource, generated: List
     val scale = if (online) 2 else 1
     val data = JSONObject().put("要求", request.brief.trim().ifEmpty { "根据背景自由设计" })
         .put("计划总人数", request.count)
-    if (request.world && source.world.isNotBlank()) data.put("世界", fitCreativeText(source.world, 400 * scale))
-    if (request.story && source.story.isNotBlank()) data.put("剧情概要", fitCreativeText(source.story, 360 * scale, keepEnd = true))
+    if (request.world && source.world.isNotBlank()) data.put("世界", source.world)
+    if (request.story && source.story.isNotBlank()) data.put("剧情概要", source.story)
     if (request.existing && source.existing.isNotEmpty()) {
         val roles = source.existing.take(30)
-        data.put("现有角色", JSONArray(roles.map { it.name + "：" + fitCreativeText(it.profile, (400 * scale / roles.size).coerceAtMost(100)) }))
+        data.put("现有角色", JSONArray(roles.map { it.name + "：" + it.profile }))
     }
     if (generated.isNotEmpty()) data.put("已生成", JSONArray(generated.map {
-        it.name + "：" + fitCreativeText(it.profile, (650 * scale / generated.size).coerceAtMost(120))
+        it.name + "：" + it.profile
     }))
     if (rewrite != null) data.put("本批任务", "只重写「" + generated[rewrite].name + "」的人设，保留该姓名和其他人的关系。")
     else data.put("本批任务", "新增 $size 人，避开现有和已生成的姓名，延续已确认的人物关系。")
     val text = data.toString()
-    if (estimateCreativeTokens(guidance) + estimateCreativeTokens(text) > (if (online) 6400 else 3100))
-        throw ApiError(422, "参考资料过长，请精简要求或减少参考项")
     return listOf(LocalModelMessage("system", guidance), LocalModelMessage("user", text))
 }
 
@@ -86,7 +91,7 @@ internal suspend fun generateCastBatches(
 ) {
     require(request.count in 1..20 && request.previous.size <= request.count)
     // 重名可在预览里改名或取消勾选；最终以写入事务中的名单为准。
-    fun validate(rows: List<CastDraft>) = rows.map { checkedCast(listOf(it), emptyList()).single() }
+    fun validate(rows: List<CastDraft>) = rows.map { validateCast(listOf(it), emptyList(), preview = true).single() }
     val index = request.rewrite
     var drafts = request.previous
     if (index != null) {

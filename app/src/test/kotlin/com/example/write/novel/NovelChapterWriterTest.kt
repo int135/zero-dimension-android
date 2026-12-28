@@ -100,7 +100,7 @@ class NovelChapterWriterTest {
             val firstDraft = payloads[result.batchCount].getJSONObject("承接参考").toString()
             val secondDraft = payloads[result.batchCount + 1].getJSONObject("承接参考").toString()
             assertTrue(firstDraft.contains("暗号是蓝印笺。"))
-            assertFalse(firstDraft.contains(previous.text))
+            assertTrue(firstDraft.contains(previous.text))
             assertTrue(secondDraft.contains("她展开纸页"))
         }
     }

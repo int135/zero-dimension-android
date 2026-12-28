@@ -37,12 +37,15 @@ class ContactContinuityTest {
         assertFalse("北门" in both.messages.last().text || "草图" in both.messages.last().text)
     }
 
-    @Test fun eachQuotedPairIsAttributedChronologicalAndFitsTheCallerBudget() {
-        val evidence = contactEvidence(mail, "档案", 450)
+    @Test fun selectedPairsAreWholeAttributedChronologicalAndKeepFourRelevantPairs() {
+        val long = mail.map { it.copy(me = it.me + "正文".repeat(1200) + "玩家末尾", 
+            them = it.them + "回应".repeat(1200) + "收件人末尾") }
+        val evidence = contactEvidence(long, "档案", 45)
         assertTrue("仅玩家和对应收件人知情" in evidence && "约定不等于完成" in evidence)
         assertTrue(evidence.indexOf("阿微") in 0 until evidence.indexOf("小宇"))
-        assertTrue(estimateCreativeTokens(evidence) <= 450)
-        assertEquals("", contactEvidence(mail, "", 45))
+        assertTrue(long.all { it.me in evidence && it.them in evidence })
+        assertEquals(4, contactEvidence((1..6).map { long[0].copy(order=it.toLong(), me="独立标记$it") }, "档案")
+            .lines().drop(1).size)
         assertEquals("", contactEvidence(emptyList(), "档案", 500))
     }
 

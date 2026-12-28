@@ -103,7 +103,7 @@ class RoleMemoryCycleTest {
         assertEquals(0, previous.getJSONArray("stateChanges").length())
         assertEquals("现在呢？", messages.last().text)
         assertEquals(old, plan.messages.single { it.role == "assistant" }.text)
-        assertEquals(plan.messages, plan.withReplyFormat(plan.messages.sumOf { estimateCreativeTokens(it.text) }))
+        assertEquals(messages, plan.withReplyFormat(plan.messages.sumOf { estimateCreativeTokens(it.text) }))
     }
 
     @Test fun namedRoleAnswersKeepOverlappingNamesAndThePlayerSeparate() {
@@ -228,23 +228,47 @@ class RoleMemoryCycleTest {
             val role = store.saveCharacter(id, null, "小林", "学生")!!
             store.saveCharacter(id, null, "小白", "老师")
             val requests = mutableListOf<WorldRequest>()
+            var nextState = """{"stateChanges":[
+                {"target":"角色:小林","path":"/穿着","op":"set","value":"白衬衣"},
+                {"target":"角色:小白","path":"/穿着","op":"set","value":"红外套"}
+            ]}"""
+            var prose = """{"replies":[{"name":"小林","text":"我喝了牛奶。"}],"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"错误覆盖"}]}"""
             val model = object : WorldModel {
                 override val online = false
                 override suspend fun complete(request: WorldRequest): String {
                     requests += request
-                    return if (requests.size == 1)
-                        """{"replies":[{"name":"小林","text":"我喝了牛奶。"}],"stateChanges":[{"target":"角色:小林","op":"set","path":"/饮食记录","value":["牛奶"],"evidence":"我喝了牛奶。"}]}"""
-                    else """{"replies":[{"name":"小林","text":"小林正在看书。"}],"stateChanges":[]}"""
+                    return if (request.generation != null) nextState else prose
                 }
             }
             val repo = WorldRepository(WorldDatabase(store)) { model }
             suspend fun load() = requireNotNull(repo.load().active)
+            // New copies intentionally have no default scene. Enter an explicit test scene.
+            assertNull(load().activeConversationId)
+            repo.createPlace(id, "状态测试场景", load().roles.map { it.id }, enter = true)
             val first = requireNotNull(load().activeConversationId)
             repo.toggleMemory(load())
             repo.sendSplit(id, WorldInput(scene = "小林穿着绿外套。小白吃了饼。"), target = "小林")
             val other = load().roles.single { it.name=="小白" }
+            assertEquals(2, requests.size)
+            val stateWire = requests.first().messages.joinToString { it.text }
+            assertTrue(CURRENT_STATE_RULE in stateWire && "学生" in stateWire && "老师" in stateWire)
+            assertFalse("绿外套" in stateWire || "evidence" in stateWire)
+            assertTrue("白衬衣" in requests.last().messages.last().text)
+            assertFalse("stateChanges" in requests.last().messages.first().text)
+            assertTrue("红外套" in load().currentState(other.id))
+            assertTrue("白衬衣" in load().currentState(role.id))
+            nextState = """{"stateChanges":[
+                {"target":"角色:小林","path":"/穿着","op":"set","value":"绿外套"},
+                {"target":"角色:小林","path":"/饮食记录","op":"set","value":["牛奶"]},
+                {"target":"角色:小白","path":"/饮食记录","op":"set","value":["饼"]}
+            ]}"""
+            prose = """{"replies":[{"name":"小林","text":"小林正在看书。"}]}"""
+            repo.send(id, "继续")
+            assertTrue("我喝了牛奶。" in requests[2].messages.last().text)
+            assertTrue("绿外套" in requests[2].messages.last().text)
             assertTrue("饼" in load().currentState(other.id))
-            repeat(6) { repo.send(id, "继续") }
+            nextState = """{"stateChanges":[]}"""
+            repeat(5) { repo.send(id, "继续") }
             val prompt = requests.last().messages.last().text
             for (term in listOf("绿外套", "牛奶", "看书")) assertTrue(prompt, term in prompt)
             val previous = load().currentState(role.id)
@@ -264,7 +288,7 @@ class RoleMemoryCycleTest {
             repo.rewind(id, load().localTurns.last().id)
             assertEquals("{}", load().currentState(role.id))
             assertEquals(6, load().localTurns.size)
-            assertEquals(7, requests.size)
+            assertEquals(14, requests.size)
             val isolated = load().copy(mainline="含旧秘密的概要")
             val request = isolated.request("请回答", "小林", true) { error("重开后不查询旧私信") }
             val wire = request.messages.joinToString { it.text }
@@ -276,10 +300,30 @@ class RoleMemoryCycleTest {
             assertTrue(runCatching { request.completedReply(cut.substringBefore("听见"),"length") }.isFailure)
             assertTrue(runCatching { request.completedReply(cut,"content_filter") }.isFailure)
             assertTrue(runCatching { request.copy(track=false).completedReply(cut,"length") }.isFailure)
+            assertFalse("旧秘密" in isolated.currentStateRequest().messages.last().text)
+            nextState = """{"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"蓝衬衣"}]}"""
             repo.sendSplit(id, WorldInput(scene="小林穿着蓝衬衣。"),target="小林")
+            assertFalse("牛奶" in requests[14].messages.last().text)
+            assertTrue("蓝衬衣" in load().currentState(role.id))
             val now = load().request("请继续", "小林", true).messages.last().text
             assertTrue("蓝衬衣" in now)
             assertFalse("绿外套" in now)
+            val before = load()
+            nextState = """{"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"黑衣"},{"target":"角色:未知","path":"/位置","op":"set","value":"公园"}]}"""
+            assertTrue(runCatching { repo.send(id, "输入保留") }.isFailure)
+            assertEquals(17, requests.size)
+            assertEquals(before, load())
+            nextState = """{"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"黑衣"}]}"""
+            prose = "{}"
+            assertTrue(runCatching { repo.send(id, "小林现在穿什么？", "小林") }.isFailure)
+            assertTrue("黑衣" in requests.last().messages.first().text)
+            assertEquals(before, load())
+            repo.toggleMemory(load())
+            prose = """{"replies":[{"name":"小林","text":"知道了。"}]}"""
+            repo.send(id, "正常发送")
+            assertEquals(20, requests.size)
+            assertNull(requests.last().generation)
+            assertTrue(load().localTurns.last().roleStates.isEmpty())
         } finally {
             store.select(old)
             store.removeCopy(id)

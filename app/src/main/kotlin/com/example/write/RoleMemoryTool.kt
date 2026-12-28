@@ -35,7 +35,7 @@ internal fun RoleMemoryTool(
         onDismissRequest = { confirming = false },
         title = { Text(if (on) "角色记忆已开启" else "重新开始记录？") },
         text = {
-            val action = if (on) "每轮根据输入和回复更新状态。关闭会清空" else "检测到旧版记忆。开启前将清空"
+            val action = if (on) "每轮先根据角色设定和已有剧情生成状态，再生成正文。没有参考内容时会自动初始化。关闭会清空" else "检测到旧版记忆。开启前将清空"
             Text("${action}${scope}的角色动态记忆，无法撤销。角色设定、对话和剧情概要会保留。重新开启后，将从新一轮开始记录，不引用之前的对话和概要。")
         },
         dismissButton = {

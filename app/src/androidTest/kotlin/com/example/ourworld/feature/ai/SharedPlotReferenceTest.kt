@@ -43,10 +43,12 @@ class SharedPlotReferenceTest {
         // No real config read and no available model. Only real local storage + actual UI are exercised.
         val repo=CreativeRepository(store,LocalModelClient(isolated,localOnly=true),copy)
         runBlocking {
-            store.setAutoOverview(copy.id,false)
+            // Record while enabled, then verify that turning it off preserves the frozen historical reference.
+            store.setAutoOverview(copy.id,true)
             val start=store.startReply(copy.id,null,"虚构输入",false,emptyList(),
                 StoryMemoryUse(AiThread("shared:"+copy.id,"同副本全文概要"),"灯塔点亮。","v1"),false,"早期曾见白帆。")
             store.finishReply(copy.id,start,"虚构回复。",true,emptySet(),null,true)
+            store.setAutoOverview(copy.id,false)
         }
         ui.setContent { WriteTheme { Chat(repo,remember{ChatEditor()},{},null,{},{},Modifier,"测试",{}) } }
         ui.waitUntil(10000){ ui.onAllNodes(hasTestTag("creative.plot-reference") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }

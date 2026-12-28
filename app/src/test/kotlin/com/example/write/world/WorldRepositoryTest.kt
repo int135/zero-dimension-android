@@ -341,16 +341,27 @@ class WorldRepositoryTest {
         assertEquals(first, store.one.localTurns.last().conversationId)
     }
 
-    @Test fun boundedContextWithLargeProfilesPreservesCurrentWords() {
-        val names = (1..10).map { n -> WorldRole("同".repeat(38) + n, "人设📖".repeat(900), "c$n") }
-        val full = seed.copy(roles = names, goal = "共".repeat(500), notes = "知".repeat(800),
-            time = "晚".repeat(40), tick = 42)
-        val text = "原话".repeat(400)
+    @Test fun actualWorldRequestSendsFullOldProfilesAndAllAuthorizedCurrentSceneTurns() {
+        val names = (1..10).map { n -> WorldRole("同".repeat(38) + n, "人设📖".repeat(900) + "角色末尾$n", "c$n") }
+        val witnessed = names.map { it.id }
+        val history = (1..8).map { n -> WorldTurn("t$n", seed.place, "原话".repeat(1500) + "第${n}轮玩家末尾",
+            listOf(WorldReply(names.first().name, "回应".repeat(1600) + "第${n}轮角色末尾", names.first().id)),
+            n.toLong(), "", witnessed) }
+        // A turn not witnessed by every candidate and a sibling scene cannot leak.
+        val privateTurn = history.first().copy(id="private", tick=9, userText="未共同见证秘密", witnesses=listOf("outside"))
+        val foreign = history.first().copy(id="sibling", place="学校", tick=10,
+            userText="隔壁会话秘密", conversationId=sceneDefaultId("学校"))
+        val full = seed.copy(roles=names, tick=10, turns=history+listOf(privateTurn, foreign))
+        val text = "现在要做的事".repeat(2000)
         for (online in listOf(false, true)) {
             val request = full.request(text, null, online)
-            assertTrue(request.messages.last().text.endsWith(text))
-            assertTrue(request.messages.sumOf { estimateCreativeTokens(it.text) } <= if (online) 6500 else 3000)
-            assertFalse(request.messages.last().text.contains("\uD83D…"))
+            val wire = request.messages.last().text
+            assertTrue(wire.endsWith(text))
+            assertEquals(6, request.speakers.size)
+            assertTrue(request.speakers.all { it.persona in wire })
+            assertTrue(history.all { it.userText in wire && it.replies.single().text in wire })
+            assertFalse("未共同见证秘密" in wire || "隔壁会话秘密" in wire)
+            assertTrue(request.messages.sumOf { estimateCreativeTokens(it.text) } > 6500)
         }
     }
 

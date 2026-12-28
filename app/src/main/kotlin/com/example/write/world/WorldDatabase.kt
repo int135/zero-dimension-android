@@ -1,6 +1,7 @@
 package com.example.write.world
 
 import android.database.sqlite.SQLiteDatabase
+import com.example.ourworld.core.data.requireChatStorage
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.activeCreativeCopy
 import com.example.ourworld.feature.ai.CreativeStore
@@ -53,7 +54,7 @@ internal fun encodeTurn(turn: WorldTurn): String = JSONObject()
     .put("replies", JSONArray().apply {
         for (r in turn.replies) put(JSONObject().put("id", r.roleId).put("name", r.name)
             .put("text", r.text).put("state", r.state).apply { r.materialPart?.let { put("part", it) } })
-    }).toString()
+    }).toString().also { requireChatStorage(it) }
 
 internal fun decodeTurn(value: String, event: WorldVisit, conversationId: String = sceneDefaultId(event.place)): WorldTurn {
     val json = JSONObject(value)
@@ -156,7 +157,7 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
             }
         }
         return base.copy(roles = cast, visits = visits, turns = turns, tick = tick, time = time,
-            savedConversations = conversations, mainline = store.mainlineContext(this, copy.id),
+            savedConversations = conversations, mainline = store.mainlineContextForModel(this, copy.id),
             playerRole = playerRoleFor(copy.id)).refreshMemories()
     }
 
@@ -182,7 +183,7 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
                 val place = rows.getString(1)
                 val turn = decodeTurn(rows.getString(4), WorldVisit(rows.getLong(0), place, rows.getString(2), witnesses),
                     rows.getString(5) ?: sceneDefaultId(place))
-                val evidence = listOf(turn.userText.excerpt(90)) + turn.replies.map { "${it.name}：${it.text.excerpt(120)}" }
+                val evidence = listOf(turn.userText) + turn.replies.map { "${it.name}：${it.text}" }
                 result += "$place：${evidence.filter(String::isNotBlank).joinToString("；")}"
             }
         }

@@ -14,7 +14,7 @@ class CreativeContextPackingTest {
         CreativeMessage(userId + 1, "assistant", reply, complete),
     )
 
-    @Test fun knownSplitHistoryRemainsValidJsonAfterBudgetingBothFieldsAndEscapes() {
+    @Test fun knownSplitHistoryPreservesBothCompleteFieldsAndEscapesRegardlessOfFormerBudget() {
         val input=CreativeInput(true,"先听🌙。".repeat(130)+"\n\n【我说】\n非分隔符","将引号“\\\"”和斜线\\\\保留".repeat(60))
         val history=listOf(CreativeMessage(1,"user",input.message(),true,true),CreativeMessage(2,"assistant","回答尾。",true))
         val wire=encodeCreativeTurn(input.scene,input.dialogue)
@@ -23,9 +23,11 @@ class CreativeContextPackingTest {
             val q=packet.messages[1].text
             val json=org.json.JSONObject(q)
             assertTrue(json.getString("scene").isNotBlank() && json.getString("userSpeech").isNotBlank())
-            if(budget==6000)assertEquals(wire,q) else assertNotEquals(wire,q)
+            assertEquals(wire,q)
+            assertEquals(input.scene,json.getString("scene"))
+            assertEquals(input.dialogue,json.getString("userSpeech"))
             assertEquals("本轮不变",packet.messages.last().text)
-            assertTrue(packet.messages.sumOf{estimateCreativeTokens(it.text)}<=budget)
+            assertEquals("回答尾。",packet.messages[2].text)
         }
     }
     @Test fun labelledButOrdinaryOrUnknownHistoryIsNotReinterpreted() {
@@ -47,14 +49,13 @@ class CreativeContextPackingTest {
         for (budget in listOf(240, 400, 800, 1800, 6500)) {
             val plan = packCreativeTurn("设定", state, live, packets, old,
                 listOf(CreativeReference(source, "高塔".repeat(120))), "码头", budget)
-            assertTrue(plan.excerpted)
-            assertEquals(listOf("system", "user", "assistant", "user"), plan.messages.map { it.role })
+            assertFalse(plan.excerpted)
+            assertEquals(listOf("system", "user", "assistant", "user", "assistant", "user"), plan.messages.map { it.role })
             assertTrue(plan.messages.first().text.endsWith(state))
-            assertEquals("你在哪里？", plan.messages[1].text)
-            assertTrue(plan.messages[2].text.endsWith("走到了渡口🚢。"))
+            assertTrue(plan.messages.first().text.contains(old.text))
+            assertEquals(packets.map { it.text }, plan.messages.drop(1).dropLast(1).map { it.text })
             assertEquals(live, plan.messages.last().text)
-            assertTrue(plan.messages.sumOf { estimateCreativeTokens(it.text) } <= budget)
-            assertTrue(plan.messages.none { "过期对白" in it.text })
+            assertTrue(plan.messages.sumOf { estimateCreativeTokens(it.text) } > budget)
             plan.messages.forEach { assertEquals(it.text, String(it.text.toByteArray(), Charsets.UTF_8)) }
         }
     }
@@ -66,16 +67,15 @@ class CreativeContextPackingTest {
         assertEquals(listOf("正式", "观点", "续写"), plan.messages.map { it.text })
     }
 
-    @Test fun latestTwoTurnsOutrankOptionalReferencesAndEarlierGapKeepsEvidence() {
+    @Test fun allSelectedCompleteTurnsAndNonduplicateReferencesAreRetainedWithoutPruning() {
         val current = pair(5, "近一", "灰".repeat(80)) + pair(7, "近二", "雪".repeat(80))
         val gap = pair(1, "带走谁？", "阿雨把钥匙藏在石头下。") + pair(3, "天气如何？", "暴风雪".repeat(200) + "他们在栈桥停住。")
         val plan = packCreativeTurn("", "", "继续", gap + current, CreativeCheckpoint(),
             listOf(CreativeReference(source, "干扰参考".repeat(90))), "钥匙", 470)
-        assertTrue(plan.excerpted)
-        assertTrue(plan.references.isEmpty())
-        assertTrue(plan.messages.first().text.contains("他们在栈桥停住。"))
-        assertTrue(plan.messages.first().text.contains("阿雨把钥匙藏在石头下。"))
-        assertEquals(current.map { it.text }, plan.messages.drop(1).dropLast(1).map { it.text })
+        assertFalse(plan.excerpted)
+        assertEquals(listOf(CreativeReference(source, "干扰参考".repeat(90))), plan.references)
+        assertTrue(plan.messages.first().text.contains("干扰参考".repeat(90)))
+        assertEquals((gap+current).map { it.text }, plan.messages.drop(1).dropLast(1).map { it.text })
     }
 
     @Test fun duplicateSearchHitIsNotStoredWhenItsRawTurnFitsNow() {
@@ -88,10 +88,13 @@ class CreativeContextPackingTest {
         assertFalse(plan.messages.first().text.contains(known.snippet))
     }
 
-    @Test fun oversizeLivePromptIsRejectedRatherThanShortened() {
-        assertThrows(ApiError::class.java) {
-            packCreativeTurn("", "当前状态", "不要漏掉要求".repeat(500), emptyList(), CreativeCheckpoint(), emptyList(), "", 400)
-        }
+    @Test fun formerlyOversizeLivePromptAndCurrentStateAreBothSentUnmodified() {
+        val input = "不要漏掉要求".repeat(500)
+        val state = "当前状态".repeat(1200)
+        val plan = packCreativeTurn("", state, input, emptyList(), CreativeCheckpoint(), emptyList(), "", 400)
+        assertEquals(state, plan.messages.first().text)
+        assertEquals(input, plan.messages.last().text)
+        assertTrue(plan.messages.sumOf { estimateCreativeTokens(it.text) } > 400)
     }
 
     @Test fun missingOrMalformedSummaryCannotMoveRawWindowPastItsSource() {
@@ -129,9 +132,9 @@ class CreativeContextPackingTest {
             val body = writingPrompt(mode, "灰浪", text, "本章提纲：待定", "写铜钥匙").last().text
             assertTrue(one in body && two in body)
             assertTrue(body.indexOf(one) < body.indexOf(two))
-            assertTrue(body.endsWith(text.takeLast(1900)))
+            assertTrue(body.endsWith(text))
             assertEquals(body, String(body.toByteArray(), Charsets.UTF_8))
-            assertTrue(body.length < 3700)
+            assertTrue(body.length > 3700)
         }
     }
 

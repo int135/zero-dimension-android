@@ -3,8 +3,6 @@ package com.example.write.contacts
 import android.database.sqlite.SQLiteDatabase
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.CreativeStore
-import com.example.ourworld.feature.ai.estimateCreativeTokens
-import com.example.ourworld.feature.ai.fitCreativeText
 import com.example.ourworld.feature.ai.playerRoleFor
 import com.example.ourworld.feature.ai.queryList
 import com.example.ourworld.feature.ai.values
@@ -61,7 +59,7 @@ internal class ContactDatabase(
     private val database: () -> SQLiteDatabase,
     private val overview: (SQLiteDatabase, String) -> String,
 ) : ContactStorage {
-    constructor(store: CreativeStore) : this({ store.writableDatabase }, store::mainlineContext)
+    constructor(store: CreativeStore) : this({ store.writableDatabase }, store::mainlineContextForModel)
 
     override fun copies() = database().queryList("SELECT id,name FROM copies ORDER BY rowid") {
         ContactCopy(getString(0), getString(1))
@@ -80,12 +78,9 @@ internal class ContactDatabase(
     ) { ContactIdentity(getString(0), getString(1)) }.singleOrNull()
         ?: throw ApiError(404, "角色不在这个副本中，或已被删除。")
 
-    private fun SQLiteDatabase.turns(key: ContactKey, recent: Boolean): List<ContactTurn> {
-        val order = if (recent) "DESC LIMIT 12" else "ASC"
-        val rows = queryList("SELECT request_id,user_text,reply FROM contact_turns WHERE copy_id=? AND character_id=? ORDER BY seq " + order,
+    private fun SQLiteDatabase.turns(key: ContactKey): List<ContactTurn> =
+        queryList("SELECT request_id,user_text,reply FROM contact_turns WHERE copy_id=? AND character_id=? ORDER BY seq ASC",
             key.args()) { ContactTurn(getString(0), getString(1), getString(2)) }
-        return if (recent) rows.asReversed() else rows
-    }
 
     private fun SQLiteDatabase.receipt(key: ContactKey, request: String) = queryList(
         "SELECT user_text,reply FROM contact_turns WHERE copy_id=? AND character_id=? AND request_id=?",
@@ -94,7 +89,7 @@ internal class ContactDatabase(
 
     override fun chat(key: ContactKey) = tx {
         identity(key)
-        ContactChat(turns(key, false), queryList("SELECT body FROM contact_drafts WHERE copy_id=? AND character_id=?",
+        ContactChat(turns(key), queryList("SELECT body FROM contact_drafts WHERE copy_id=? AND character_id=?",
             key.args()) { getString(0) }.singleOrNull().orEmpty())
     }
 
@@ -113,7 +108,7 @@ internal class ContactDatabase(
         requireActiveContactRequest(key, request)
         val existing = receipt(key, request)
         if (existing != null) ContactContext(role, emptyList(), "", existing)
-        else ContactContext(role, turns(key, true), overview(this, key.copy), null, recentCanon(key), playerRoleFor(key.copy))
+        else ContactContext(role, turns(key), overview(this, key.copy), null, recentCanon(key), playerRoleFor(key.copy))
     }
 
     override fun accept(key: ContactKey, before: ContactContext, turn: ContactTurn) {
@@ -126,7 +121,7 @@ internal class ContactDatabase(
                 return@tx
             }
             if (current != before.identity || playerRoleFor(key.copy) != before.playerRole ||
-                turns(key, true) != before.recent)
+                turns(key) != before.recent)
                 throw ApiError(409, "角色或这段对话已更新，请重新发送。")
             val seq = insertOrThrow("contact_turns", null, values("copy_id" to key.copy, "character_id" to key.role,
                 "request_id" to turn.id, "role_name" to current.name, "user_text" to turn.userText, "reply" to turn.reply))
@@ -152,7 +147,7 @@ internal class ContactDatabase(
         // mainline/scene text, adopted chapters and other chats are not rewritten.
         execSQL("INSERT OR IGNORE INTO contact_history_revision(copy_id,revision) VALUES(?,0)", arrayOf(key.copy))
         execSQL("UPDATE contact_history_revision SET revision=revision+1 WHERE copy_id=?", arrayOf(key.copy))
-        ContactChat(turns(key, false), queryList("SELECT body FROM contact_drafts WHERE copy_id=? AND character_id=?",
+        ContactChat(turns(key), queryList("SELECT body FROM contact_drafts WHERE copy_id=? AND character_id=?",
             key.args()) { getString(0) }.singleOrNull().orEmpty())
     }
 
@@ -169,7 +164,7 @@ internal class ContactDatabase(
  * Other sources appear as attributed background; they are not previous messages sent by this contact.
  */
 private fun SQLiteDatabase.recentCanon(key: ContactKey): List<String> {
-    val rows = queryList("""SELECT n.seq,m.role,substr(m.body,1,600)
+    val rows = queryList("""SELECT n.seq,m.role,m.body
         FROM novel_material_order n JOIN messages m ON m.id=CAST(n.origin_id AS INTEGER)
         JOIN threads t ON t.id=m.thread_id AND t.copy_id=n.copy_id
         WHERE n.copy_id=? AND n.source=0 AND m.complete=1 ORDER BY n.seq DESC LIMIT 6""", arrayOf(key.copy)) {
@@ -188,14 +183,5 @@ private fun SQLiteDatabase.recentCanon(key: ContactKey): List<String> {
                     (reply?.optString("text") ?: obj.optString("words"))
         getLong(0) to line
     }
-    var room = 500
-    val chosen = mutableListOf<String>()
-    for ((_, line) in rows.sortedByDescending { it.first }) {
-        if (room < 25) break
-        if (line.isBlank()) continue
-        val excerpt = fitCreativeText(line, minOf(98, room - 2))
-        chosen += excerpt
-        room -= estimateCreativeTokens(excerpt) + 2
-    }
-    return chosen.asReversed()
+    return rows.sortedBy { it.first }.map { it.second }.filter(String::isNotBlank)
 }

@@ -53,7 +53,6 @@ internal fun CreativeSettingsDialog(
     var state by remember(repository, thread) { mutableStateOf<StateBaseline?>(null) }
     var stateOwner by remember(repository, thread) { mutableStateOf<StateOwner?>(null) }
     var editingFrame by remember(repository) { mutableStateOf(false) }
-    var editingRules by remember(repository) { mutableStateOf(false) }
     var showingReferences by remember(repository, thread) { mutableStateOf(false) }
     var storyTarget by remember(repository, thread) { mutableStateOf<AiThread?>(null) }
     var showingAdvanced by remember(repository, thread) { mutableStateOf(false) }
@@ -124,11 +123,6 @@ internal fun CreativeSettingsDialog(
         return
     }
 
-    if (editingRules) {
-        CreativeMemoryRulesDialog(repository, characters.orEmpty(), onClose = { editingRules = false })
-        return
-    }
-
     val character = editing
     var draft by remember(character?.id) { mutableStateOf(character) }
     val owner = stateOwner
@@ -160,7 +154,6 @@ internal fun CreativeSettingsDialog(
             state = baseline,
             onEdit = { stateOwner = it; error = null },
             onEditFields = { editingFrame = true; error = null },
-            onEditRules = { editingRules = true; error = null },
             onClose = { showingAdvanced = false },
         )
         return
@@ -333,6 +326,7 @@ internal fun CreativeCharacterEditor(
     onSave: (String, String) -> Unit,
     preview: Boolean = false,
 ) {
+    val profileLength = remember(character.profile) { characterProfileLength(character.profile) }
     AlertDialog(
         onDismissRequest = { if (!working) onCancel() },
         // 窄屏弹出键盘时收缩可滚动内容，让底部操作留在键盘上方。
@@ -352,16 +346,8 @@ internal fun CreativeCharacterEditor(
                     )
                 }
                 item {
-                    OutlinedTextField(
-                        value = character.profile,
-                        onValueChange = { if (it.length <= CREATIVE_CHARACTER_PROFILE_LIMIT) onChange(character.copy(profile = it)) },
-                        label = { Text("角色设定") },
-                        placeholder = { Text("身份、性格、人物关系和说话方式") },
-                        minLines = 2,
-                        maxLines = 6,
-                        enabled = !working,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    CharacterProfileField(character.profile, { onChange(character.copy(profile = it)) }, profileLength,
+                        "角色设定", !working, 2, "身份、性格、人物关系和说话方式")
                 }
                 error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
             }
@@ -375,7 +361,8 @@ internal fun CreativeCharacterEditor(
             }
         },
         confirmButton = {
-            TextButton(enabled = !working && character.name.isNotBlank(), onClick = { onSave(character.name, character.profile) }) { Text("保存") }
+            TextButton(enabled = !working && character.name.isNotBlank() && profileLength <= CREATIVE_CHARACTER_PROFILE_LIMIT,
+                onClick = { onSave(character.name, character.profile) }) { Text("保存") }
         },
     )
 }

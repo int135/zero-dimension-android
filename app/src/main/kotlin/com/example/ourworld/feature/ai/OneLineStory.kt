@@ -48,15 +48,15 @@ internal fun decodeStory(payload: String): StoryDraft {
 
 /** Immutable same-copy excerpts, pinned when the author starts; never a generated plan. */
 internal data class StorySource(val copyId: String, val thread: String?, val chapter: Long?,
-    val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0) {
-    init { require(copyId.isNotBlank() && facts.isNotBlank() && facts.length <= 45_000) }
+    val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0, val overviewVersion:Long=0,val overviewEnabled:Boolean=true) {
+    init { require(copyId.isNotBlank() && facts.isNotBlank()) }
     val usesContactEvidence get() = "\n同副本私信摘录（" in facts || facts.startsWith("同副本私信摘录（")
     fun json() = JSONObject().put("copy", copyId).put("thread", thread ?: JSONObject.NULL)
-        .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts).put("contactRevision", contactRevision)
+        .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts).put("contactRevision", contactRevision).put("overviewVersion",overviewVersion).put("overviewEnabled",overviewEnabled)
     companion object {
         fun decode(j: JSONObject) = StorySource(j.getString("copy"),
             if (j.isNull("thread")) null else j.getString("thread"), if (j.isNull("chapter")) null else j.getLong("chapter"),
-            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L))
+            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L),j.optLong("overviewVersion",0L),j.optBoolean("overviewEnabled",true))
     }
 }
 
@@ -71,7 +71,7 @@ internal data class StoryDraft(
     val body = parts.joinToString("\n\n")
     val count = hanCount(body)
     init {
-        require(seed.length <= STORY_SEED_LIMIT && target in storyRange)
+        require(target in storyRange)
         require(outline.length <= 480 && (source == null || outline.isEmpty()))
         require(body.length <= 220_000 && count <= target && (!finished || count >= target - tolerance(target)))
     }
@@ -114,7 +114,6 @@ internal class OneLineWriter(
     private val generate: suspend (StoryPrompt) -> String,
 ) {
     private val step = if (online) 1100 else 600
-    private val context = if (online) 1200 else 520
 
     suspend fun write(start: StoryDraft, checkpoint: suspend (StoryDraft) -> Unit): StoryDraft {
         var current = start
@@ -135,7 +134,7 @@ internal class OneLineWriter(
                 buildString {
                     appendLine(source.facts)
                     if (current.seed.isNotBlank()) appendLine("作者给接下来的方向：${current.seed}")
-                    if (current.body.isNotEmpty()) appendLine("本次续写最新末尾（从这里接）：${current.body.tail(context)}")
+                    if (current.body.isNotEmpty()) appendLine("本次续写最新末尾（从这里接）：${current.body}")
                     appendLine("本次新增已写 ${current.count} / ${current.target} 汉字。本次只写约 $wanted 个汉字，标点不计。")
                     append(if (final) "到达本次篇幅后自然停在完整句末，不必收束全章或全书。"
                         else "只写随后发生的正文，在完整句末停笔。")

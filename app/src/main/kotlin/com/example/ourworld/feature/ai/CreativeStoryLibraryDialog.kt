@@ -6,6 +6,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -66,6 +73,9 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
     var selectedChapter by remember(repository) { mutableStateOf<AiThread?>(null) }
     var tab by remember(repository) { mutableStateOf(initialTab) }
     val changed by repository.plotChanges.collectAsState()
+    val overviewChanged by repository.overviewChanges.collectAsState()
+    var confirmClear by remember(repository) { mutableStateOf(false) }
+    var clearing by remember(repository) { mutableStateOf(false) }
     var plot by remember(repository) { mutableStateOf(PlotVersion(0,0,0,"")) }
     var covered by remember(repository) { mutableStateOf(PlotCoverage()) }
     var full by remember(repository) { mutableStateOf("") }
@@ -79,7 +89,7 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
     var updateError by remember(repository) { mutableStateOf<String?>(null) }
 
     // 打开目录只读取保存的概要，生成任务由用户的更新操作或会话切换发起。
-    LaunchedEffect(repository, progress, selectedChapter, reload, changed) {
+    LaunchedEffect(repository, progress, selectedChapter, reload, changed, overviewChanged) {
         try {
             chapters = repository.storyChapters()
             automatic = repository.autoOverview()
@@ -109,8 +119,9 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("自动更新剧情概要")
-                        Text(if (repository.online) "每轮写完后用当前 API 整理，可能产生费用。"
+                        Text("剧情概要")
+                        Text(if (automatic==false) "关闭后不生成，也不向 AI 发送已保存概要。"
+                            else if (repository.online) "每轮写完后用当前 API 整理，可能产生费用。"
                              else "每轮写完后在本机整理。", style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = automatic == true, enabled = automatic != null && !savingAuto,
@@ -130,8 +141,20 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
                                 }
                             }
                         })
+                    IconButton(onClick={confirmClear=true},enabled=!clearing,modifier=Modifier.testTag("creative.plot.clear")) {
+                        val tint=MaterialTheme.colorScheme.onSurfaceVariant
+                        Canvas(Modifier.size(22.dp).semantics{contentDescription="清空所有概要"}) {
+                            val u=size.width/24f
+                            fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(x1*u,y1*u),Offset(x2*u,y2*u),strokeWidth=1.8f*u,cap=StrokeCap.Round)
+                            line(4f,6f,20f,6f);line(9f,3f,15f,3f)
+                            line(6f,8f,7f,21f);line(18f,8f,17f,21f);line(7f,21f,17f,21f)
+                            line(10f,10f,10f,18f);line(14f,10f,14f,18f)
+                        }
+                    }
                 }
                 if (settingsError) Text("暂时无法保存概要设置，请重试。", color = MaterialTheme.colorScheme.error)
+                if(clearing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(updateError?.startsWith("暂时无法清空")==true) Text(updateError!!,color=MaterialTheme.colorScheme.error)
                 PlotLibraryTabs(tab) { tab = it }
                 if(tab!=0 && chapters!=null && !readError) {
                     Text("已整理 ${covered.done} / ${covered.total} 轮完整剧情",style=MaterialTheme.typography.labelMedium)
@@ -151,10 +174,12 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
                     tab == 1 -> LazyColumn(Modifier.heightIn(max = 370.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item { Text(when {
                             !plot.current -> "有已完成的剧情待合并"
-                            plot.through>0 -> "已同步主线和场景的最新剧情"
+                            plot.total.isNotBlank() -> "已同步主线和场景的最新剧情"
                             full.isNotBlank() -> "已保存的主线概要"
                             else -> "暂无可整理的剧情"
                         },style=MaterialTheme.typography.labelMedium) }
+                        item { PlotSummaryUsage(if(plot.through>0) plot.total else full.removePrefix("原主线已保存概要（跨线路尚未合并）：\n"),
+                            STORY_TOTAL_TOKENS,"creative.plot.full.usage") }
                         if(full.isNotBlank()) item { SelectionContainer { Text(full) } }
                     }
                     tab == 2 -> PlotSceneList(scenes)
@@ -173,6 +198,7 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
                                         chapter.completedRounds == 0 -> "暂无完整正文"
                                         else -> "已覆盖 ${chapter.coveredRounds} / ${chapter.completedRounds} 轮"
                                     }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    PlotSummaryUsage(chapter.overview, CHAPTER_TOKENS, "creative.plot.chapter.usage")
                                     if (chapter.overview.isNotBlank()) Text(
                                         chapter.overview, style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -187,7 +213,7 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
             }
         },
         dismissButton = {
-            if (tab != 0 && !readError && !plot.current) {
+            if (tab != 0 && !readError && !plot.current && automatic==true) {
                 TextButton(enabled = !updating && progress == null, onClick = {
                     updating = true
                     updateError = null
@@ -208,6 +234,23 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("返回") } },
+    )
+    if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},
+        title={Text("清空所有概要？")},
+        text={Text("将清空全部副本已保存的章节、场景、全文和早期概要。原始对话、正文、书稿、角色记忆与状态均保留。之后从新完成的对话开始整理；已关闭的概要不会自动开启。")},
+        dismissButton={TextButton(onClick={confirmClear=false}){Text("取消")}},
+        confirmButton={TextButton(onClick={
+            confirmClear=false;clearing=true
+            scope.launch {
+                try {
+                    repository.clearAllOverviews()
+                    updateError=null
+                    reload++
+                } catch(e:CancellationException){throw e}
+                catch(_:Exception){updateError="暂时无法清空概要，请重试。"}
+                finally{clearing=false}
+            }
+        }){Text("清空所有概要")}}
     )
 }
 
@@ -230,6 +273,7 @@ internal fun PlotSceneList(scenes:List<PlotScene>) {
                 Text(scene.place+" · "+scene.name,style=MaterialTheme.typography.titleSmall)
                 if(scene.pending || scene.text.isBlank()) Text(if(scene.pending) "有已完成的剧情待整理" else "暂无完整剧情",
                     style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                PlotSummaryUsage(scene.text,CHAPTER_TOKENS,"creative.plot.scene.usage")
                 if(scene.text.isNotBlank()) SelectionContainer { Text(scene.text) }
             }
             HorizontalDivider()

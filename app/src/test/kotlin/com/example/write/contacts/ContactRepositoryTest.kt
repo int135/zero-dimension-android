@@ -138,31 +138,21 @@ class ContactRepositoryTest {
         rejects(404) { repo.send("copy","different","越界","x") }
     }
 
-    @Test fun fullSavedPlotKeepsItsEndingBeforeOptionalExcerptsWithoutCrowdingOutCurrentDm() {
-        val synopsis = "开篇线索：" + "潮汐记录。".repeat(157) + "结尾：已经改约明天。"
-        val latest = ContactTurn("abc", "是昨天吗？", "时间变了。")
-        val extras = (1..6).map { "场景/测试：雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨雨$it" }
-        val ctx = ContactContext(identity, listOf(latest), synopsis, null, extras)
-        val input = "最后约哪天？"
-        fun cost(messages: List<LocalModelMessage>) = messages.sumOf {
-            com.example.ourworld.feature.ai.estimateCreativeTokens(it.text) + 9
-        }
-        val roomy = privateMessages(ctx, input)
-        val coreCost = cost(privateMessages(ctx.copy(recentCanon = emptyList()), input))
-        val exact = privateMessages(ctx, input, coreCost)
-        assertTrue(synopsis in roomy.first().text && extras.last() in roomy.first().text)
-        assertTrue(synopsis in exact.first().text)
-        assertFalse("近期记录" in exact.first().text)
-        assertEquals(listOf(latest.userText, latest.reply, input), exact.drop(1).map { it.text })
-        val huge = ContactTurn("long", "长".repeat(2200), "信".repeat(1350))
-        val withHugeTurn = privateMessages(ctx.copy(recent = listOf(huge)), input)
-        assertTrue(synopsis in withHugeTurn.first().text)
-        assertEquals(listOf("system", "user"), withHugeTurn.map { it.role })
-        val tight = privateMessages(ctx, input, coreCost - 170)
-        assertTrue("仅节选末段" in tight.first().text && "结尾：已经改约明天。" in tight.first().text)
-        assertFalse("开篇线索" in tight.first().text || "近期记录" in tight.first().text)
-        assertTrue(cost(tight) <= coreCost - 170)
-        assertEquals(input, tight.last().text)
+    @Test fun allSelectedPlotAndCanonAndLongDirectHistoryReachTheActualModelFrame() {
+        val synopsis = "开篇线索：" + "潮汐记录。".repeat(2000) + "结尾：已经改约明天。"
+        val identity = identity.copy(profile = "早期旧设定" + "角色资料📖".repeat(2000) + "旧角色设定末尾")
+        val prior = (1..16).map { ContactTurn(it.toString(), "信件".repeat(300) + "玩家第${it}封末尾",
+            "回执".repeat(320) + "角色第${it}封末尾") }
+        val extras = (1..6).map { "场景/测试：" + "近期资料".repeat(400) + "记录${it}末尾" }
+        val ctx = ContactContext(identity, prior, synopsis, null, extras)
+        val input = "最后约哪天？" + "续写".repeat(3000)
+        val full = privateMessages(ctx, input)
+        assertEquals(full, privateMessages(ctx, input, budget = 45))
+        assertTrue(identity.profile in full.first().text)
+        assertTrue(synopsis in full.first().text)
+        assertTrue(extras.all { it in full.first().text })
+        assertEquals(prior.flatMap { listOf(it.userText, it.reply) } + input, full.drop(1).map { it.text })
+        assertEquals(listOf("system") + prior.flatMap { listOf("user", "assistant") } + "user", full.map { it.role })
         val absent = privateMessages(ctx.copy(fullOverview = ""), input)
         assertFalse("全文概要" in absent.first().text)
         assertTrue("近期记录" in absent.first().text)
@@ -177,16 +167,13 @@ class ContactRepositoryTest {
         assertEquals(ContactTurn("long", text, out),repo.send("copy","role",text,"long").turns.single())
     }
 
-    @Test fun boundedHistoryNeverCutsOrChangesNewestUserMessage() {
-        val prior=(1..12).map { ContactTurn(it.toString(),"来".repeat(94)+it,"去".repeat(94)+it) }
-        val ctx=ContactContext(identity,prior,"",null)
+    @Test fun longDirectHistoryIsNotLimitedToTheNewestTwelveRounds() {
+        val prior=(1..30).map { ContactTurn(it.toString(),"来".repeat(94)+it,"去".repeat(94)+it) }
         val input="你好，今天看哪个星座？"
-        val messages=privateMessages(ctx,input,budget=530)
+        val ctx=ContactContext(identity,prior,"",null)
+        val messages=privateMessages(ctx,input)
         assertEquals(input,messages.last().text)
-        val kept=messages.drop(1).dropLast(1).chunked(2)
-        assertTrue(kept.isNotEmpty() && kept.size < prior.size)
-        assertEquals(prior.takeLast(kept.size).map { it.userText to it.reply },
-            kept.map { it[0].text to it[1].text })
-        assertTrue(kept.all { it.map { m -> m.role } == listOf("user","assistant") })
+        assertEquals(prior.map { it.userText to it.reply }, messages.drop(1).dropLast(1).chunked(2)
+            .map { it[0].text to it[1].text })
     }
 }

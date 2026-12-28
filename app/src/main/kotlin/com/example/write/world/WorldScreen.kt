@@ -68,11 +68,17 @@ internal fun WorldScreen(drafts: WorldDrafts, onOpenMenu: () -> Unit,
     LaunchedEffect(ui) { ui.load() }
     val store=remember(app){ CreativeStore.get(app) }
     val revision by store.plotSync.changes.collectAsState()
+    val overviewReset by store.overviewChanges.collectAsState()
+    var seenOverviewReset by remember(ui){mutableStateOf(overviewReset)}
     val copy=ui.address.copy
-    LaunchedEffect(revision,copy,ui.busy,ui.pane) {
+    LaunchedEffect(revision,overviewReset,copy,ui.busy,ui.pane) {
         if(copy!=null && !ui.busy && ui.book.active?.id==copy) {
-            val text=store.plotText(copy)
+            val text=if(store.autoOverview(copy)) store.plotText(copy) else ""
             ui.refreshSynopsis(copy,text)
+            if(seenOverviewReset!=overviewReset) {
+                ui.refreshPlotReferences(copy,WorldDatabase(store).read().worlds.firstOrNull{it.id==copy})
+                seenOverviewReset=overviewReset
+            }
         }
     }
     WorldContent(ui, onOpenMenu, onNovel = onNovel)
@@ -249,8 +255,7 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
     }
     fun show(panel: WorldPanel) { focus.clearFocus(); ui.open(panel) }
     fun update(next: WorldDraft) {
-        // 两项共用原字数上限，超长的历史草稿允许逐步删减。
-        if (world != null && next.length <= maxOf(draft.length, WORLD_INPUT_LIMIT)) ui.drafts[world] = next
+        if (world != null) ui.drafts[world] = next
     }
     // Share the old creative page's existing AiLayout margins; do not inset the composer again.
     Column(Modifier.fillMaxWidth().keepContentDrag().testTag("world.composer"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -291,7 +296,7 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
                 label = lockedReason ?: if (target != null) "$label · @${target.name}" else label,
                 fieldTag = if (draft.sceneMode) "world.scene-draft" else "world.draft",
                 actionTag = if (ui.sending) "world.stop" else "world.send",
-                canSend = draft.hasText && draft.length <= WORLD_INPUT_LIMIT,
+                canSend = draft.hasText,
                 onChange = { update(if (draft.sceneMode) draft.copy(scene = it) else draft.copy(text = it)) },
                 onSend = { focus.clearFocus(); if (world != null) ui.send(world) },
                 onStop = ui::stop,
@@ -305,8 +310,6 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
                     }
                 },
             )
-            if (draft.length > WORLD_INPUT_LIMIT) Text("最多 $WORLD_INPUT_LIMIT 字，请精简后发送。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }

@@ -45,13 +45,18 @@ class CreativeTwoTurnWireTest {
         }
         val ctor=CreativeStore::class.java.getDeclaredConstructor(Context::class.java).apply{isAccessible=true}
         val store=ctor.newInstance(fixture)
-        val copy=runBlocking{store.copies().first()}
+        val copy=runBlocking{
+            val fresh=store.copies().first()
+            store.updateCopy(fresh.id,fresh.name,true)
+            fresh.copy(recall=true)
+        }
         runBlocking {
             store.saveCharacter(copy.id,null,"小林","合成测试的灯塔看守")
             store.setStateEnabled(copy.id,memory);store.setAutoOverview(copy.id,auto)
         }
         val normal=CopyOnWriteArrayList<JSONObject>()
         val summaries=CopyOnWriteArrayList<JSONObject>()
+        val extractions=CopyOnWriteArrayList<JSONObject>()
         val marker="合成概述：灯塔门已开启。"
         val answers=listOf("门开了，灯还没有亮。","塔灯已经亮起。小林穿上雨衣。")
         val fake=ApiChat { endpoint ->
@@ -62,22 +67,40 @@ class CreativeTwoTurnWireTest {
                 override fun getResponseCode()=200
                 override fun getInputStream():InputStream{
                     val req=JSONObject(sink.toString("UTF-8"))
+                    if (req.fixtureIsExtraction()) {
+                        extractions += req
+                        val sources=req.fixtureCompletedTurns()
+                        val generated=linkedMapOf<String,String>()
+                        for(i in 0 until sources.length()) {
+                            val source=sources.getJSONObject(i)
+                            for((path,value,match) in listOf(
+                                Triple("/穿着","雨衣","小林穿上雨衣。"),
+                                Triple("/正在做的事","折纸鹤","小林正在折纸鹤。")
+                            )) {
+                                if(match in source.getString("assistantReply") ||
+                                    match in source.optString("userScene")) generated[path]=value
+                            }
+                        }
+                        // A genuine state write is staged before the canceled/empty prose; it must roll back.
+                        if(blankInner && extractions.size==2) generated["/穿着"]="雨衣"
+                        val changes=JSONArray(generated.map{(path,value)->JSONObject()
+                            .put("target","角色:小林").put("op","set").put("path",path).put("value",value)})
+                        return req.fixtureExtractionReply(changes)
+                    }
                     val body=if(!req.getBoolean("stream")){
                         summaries+=req
                         "【本段概要】灯塔门已开启。\n【全文概要】"+marker
                     } else {
                         normal+=req
                         val prose=answers.getOrNull(normal.size-1) ?: "本轮有纸鹤。"
-                        // 固定第二轮模型产物为散文，模拟 JSON Output 将非 JSON 替换为空格的行为。
-                        val prompt=req.getJSONArray("messages").getJSONObject(0).getString("content")
-                        val structured="stateChanges" in prompt && !(plainSecond && normal.size==2)
+                        // Test a model that remembers the retired reply/stateChanges shape.
+                        // Its metadata must not commit this new turn's state.
                         when {
-                            structured -> {
-                                val changes=JSONArray()
-                                if(normal.size==2) changes.put(JSONObject()
+                            memory && normal.size==2 && !plainSecond -> {
+                                val changes=JSONArray().put(JSONObject()
                                     .put("target","角色:小林").put("op","set").put("path","/穿着")
                                     .put("value","雨衣").put("evidence","小林穿上雨衣。"))
-                                val reply=if(blankInner && normal.size==2) " \n " else prose
+                                val reply=if(blankInner) " \n " else prose
                                 JSONObject().put("reply",reply).put("stateChanges",changes).toString()
                             }
                             req.optJSONObject("response_format")?.optString("type")=="json_object" -> " ".repeat(prose.length)
@@ -119,9 +142,11 @@ class CreativeTwoTurnWireTest {
         ui.waitUntil(10000){ui.onAllNodesWithText(answers[0]).fetchSemanticsNodes().isNotEmpty()}
         submit(second)
         if (blankInner) {
-            ui.waitUntil(10000){ui.onAllNodesWithText("结构化回复缺少正文",substring=true).fetchSemanticsNodes().isNotEmpty()}
+            ui.waitUntil(10000){ui.onAllNodesWithText("模型没有返回正文",substring=true).fetchSemanticsNodes().isNotEmpty()}
             field.assertTextContains(second)
             assertEquals(2,normal.size)
+            assertEquals(2,extractions.size)
+            assertTrue("雨衣" in normal.last().fixtureSystem())
             runBlocking {
                 val id=store.threads(copy.id).single().id
                 assertEquals(2,repo.history(id).size)
@@ -136,6 +161,11 @@ class CreativeTwoTurnWireTest {
             ui.onAllNodes(blank).fetchSemanticsNodes().isNotEmpty())
         if(auto) assertTrue(runBlocking{sync.sync(copy.id)})
         assertEquals(2,normal.size);assertEquals(if(auto) 2 else 0,summaries.size)
+        assertEquals(if(memory) 2 else 0,extractions.size)
+        if(memory) {
+            assertEquals(0,extractions.first().fixtureCompletedTurns().length())
+            assertEquals(1,extractions.last().fixtureCompletedTurns().length())
+        }
         val a=normal[0].getJSONArray("messages");val b=normal[1].getJSONArray("messages")
         fun roles(ms:JSONArray)=(0 until ms.length()).map{ms.getJSONObject(it).getString("role")}
         fun body(ms:JSONArray,i:Int)=ms.getJSONObject(i).getString("content")
@@ -148,19 +178,38 @@ class CreativeTwoTurnWireTest {
         assertFalse(body(b,0).contains(first));assertFalse(body(b,0).contains(answers[0]));assertFalse(body(b,0).contains(second))
         assertEquals(if(auto) 1 else 0,body(b,0).windowed(marker.length).count{it==marker})
         for(w in normal) {
-            assertEquals(memory,"stateChanges" in body(w.getJSONArray("messages"),0))
+            val rules = body(w.getJSONArray("messages"),0)
+            assertFalse("stateChanges" in rules || RETIRED_PLANNED_NARRATIVE in rules)
+            assertEquals(memory,"【当前状态池】" in rules)
+            assertEquals(1, rules.lineSequence().count { it == MAINLINE_DIALOGUE_LAYOUT })
+            assertTrue(rules.contains(MAINLINE_WRITING_RULE + "\n" + MAINLINE_DIALOGUE_LAYOUT))
             assertFalse(w.has("response_format"));assertFalse(w.has("max_tokens"))
             assertEquals("test",w.getString("model"));assertTrue(w.getBoolean("stream"))
         }
         val history=runBlocking{repo.history(store.threads(copy.id).single().id)}
         if(memory) {
             val baseline=runBlocking{repo.stateBaseline(store.threads(copy.id).single().id)}
-            // 第二轮即使只返回散文，也可凭“小林穿上雨衣”在本机补齐。
-            assertTrue(baseline.owners.any { "雨衣" in it.snapshot.json })
+            // The completed second prose is not processed until the next actual send.
+            assertTrue(baseline.owners.none { "雨衣" in it.snapshot.json })
         }
         assertNull(history.last().stateProblem)
         assertTrue(history.last().complete)
         assertEquals(listOf("【我说】\n"+first,answers[0],"【我说】\n"+second,answers[1]),history.map{it.text})
+        if(memory) runBlocking {
+            val thread=store.threads(copy.id).single().id
+            val third=CreativeInput(split=true,dialogue="继续往前走吧。")
+            repo.ask(third.message(),thread,third).collect{}
+            assertEquals(3,normal.size)
+            assertEquals(3,extractions.size)
+            val completed=extractions.last().fixtureCompletedTurns()
+            assertEquals(2,completed.length())
+            val references = extractions.last().fixtureGenerationData().optJSONArray("overviews")
+            assertEquals(auto, marker in references?.toString().orEmpty())
+            assertTrue(completed.getJSONObject(completed.length()-1)
+                .getString("assistantReply").contains("小林穿上雨衣。"))
+            assertFalse(third.dialogue in extractions.last().toString())
+            assertTrue(repo.stateBaseline(thread).owners.any{"雨衣" in it.snapshot.json})
+        }
         if (restart) runBlocking {
             // 保留共享剧情概要与原文，检查重新开启后的实际请求是否越过起点。
             val thread = store.threads(copy.id).single().id
@@ -169,6 +218,7 @@ class CreativeTwoTurnWireTest {
             val fresh = CreativeInput(split=true, scene="小林正在折纸鹤。", dialogue="灯塔那边呢")
             repo.ask(fresh.message(),thread,fresh).collect {}
             val wire = normal.last().getJSONArray("messages")
+            assertEquals(0,extractions.last().fixtureCompletedTurns().length())
             assertEquals(2,wire.length())
             for (old in listOf(marker,answers[0],answers[1],"雨衣")) assertFalse(old in wire.toString())
             val more=CreativeInput(split=true,dialogue="继续吧")
@@ -177,7 +227,9 @@ class CreativeTwoTurnWireTest {
             assertTrue("纸鹤" in body(next,0))
             assertTrue("折纸鹤" in body(next,1))
             assertFalse(marker in next.toString())
-            assertEquals(8,repo.history(thread).size)
+            assertEquals(10,repo.history(thread).size)
+            assertEquals(5,extractions.size)
+            assertEquals(5,normal.size)
         }
     }
 }

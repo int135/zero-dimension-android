@@ -1,36 +1,50 @@
 package com.example.write.world
 
 import com.example.ourworld.feature.ai.state.*
-
-internal const val WORLD_MEMORY_GUIDE = """
-角色记忆已开启。只输出一个对象 {"replies":[{"name":"角色原名","text":"本人的动作和台词","state":""}],"stateChanges":[]}。stateChanges 只放在顶层，每位发言者只出现一次。逐人核对本轮场景和回复，首次记录已明确的现状，以后只改有依据的字段。
-格式 {"target":"角色:姓名","path":"/字段名","op":"set","value":"新值","evidence":"本轮原文"}。证据逐字引自本轮场景或本人回复，不能用玩家对白、假设或计划。
-文字字段 /位置、/穿着、/身体状况、/情绪、/正在做的事，列表字段 /随身物品、/饮食记录。饮食只追加实际吃喝的品名，其余写完整现状。没提到的继续保持，不得混用人物。
-"""
+import com.example.ourworld.core.data.ApiError
+import com.example.ourworld.feature.ai.CurrentStateRequest
+import org.json.JSONArray
+import org.json.JSONObject
 
 // 每个变动回合保存对应角色的完整快照。按会话与角色 ID 回放，撤回后自然回到上一次。
 internal fun World.currentState(roleId: String): String =
     if (!memoryEnabled) "{}" else localTurns.asReversed().firstNotNullOfOrNull { it.roleStates[roleId] } ?: "{}"
 
-internal fun World.roleBaseline(cast: List<WorldRole>) =
+internal fun World.roleBaseline(cast: List<WorldRole>, staged: Map<String, String> = emptyMap()) =
     StateBaseline(StateSchema.characterDefaults(), cast.map {
-        StateOwner(it.id, it.name, StateScope.Role, StateSnapshot(currentState(it.id)))
+        StateOwner(it.id, it.name, StateScope.Role, StateSnapshot(staged[it.id] ?: currentState(it.id)))
     })
 
-internal fun World.trackRoles(
-    cast: List<WorldRole>, replies: List<WorldReply>, scene: String, changes: List<StateChange>,
-): Map<String, String> {
-    val frame = roleBaseline(cast)
-    val facts = frame.explicitFacts(scene) + replies.flatMap { frame.explicitFacts(it.text, it.roleId, fromReply = true) }
-    return buildMap {
-        for (owner in frame.owners) {
-            val text = replies.firstOrNull { it.roleId == owner.id }?.text.orEmpty()
-            val mine = changes.filter { frame.resolveTarget(it.target) == owner.target }
-            val direct = facts.filter { it.target == owner.target }
-            if (mine.isEmpty() && direct.isEmpty()) continue
-            // 每个人只可用自己的应答和本轮场景作证，其他人错误的状态不能覆盖本人的值。
-            val next = frame.turnCommit(mine, direct, text, scene)
-            next.writes.singleOrNull()?.let { put(owner.id, it.next) }
-        }
+/** Only prior turns witnessed by the current group can inform the shared request.
+ * Never include the pending input, private mail or a previous memory cycle. */
+internal fun World.currentStateRequest(): CurrentStateRequest {
+    val cast = present
+    val ids = cast.map { it.id }
+    val cycle = requireNotNull(activeConversation).memoryCycle
+    val roles = cast.map {
+        JSONObject().put("target", "角色:" + it.name).put("name", it.name).put("profile", it.persona)
     }
+    val turns = localTurns.filter {
+        (cycle <= 1L || it.memoryCycle == cycle) && it.tick <= tick && it.witnesses.containsAll(ids)
+    }.map { turn ->
+        JSONObject().put("userScene", turn.splitInput?.scene.orEmpty())
+            .put("userSpeech", turn.splitInput?.dialogue ?: turn.userText)
+            .put("replies", JSONArray(turn.replies.map { reply ->
+                JSONObject().put("name", cast.firstOrNull { it.id == reply.roleId }?.name ?: reply.name)
+                    .put("text", reply.text)
+            }))
+    }
+    val payload = JSONObject().put("roles", JSONArray(roles)).put("place", place)
+        .put("completedTurns", JSONArray(turns))
+    if (cycle <= 1L && mainline.isNotBlank()) payload.put("overviews", JSONArray().put(inheritedOverviewForPrompt()))
+    return CurrentStateRequest(roleBaseline(cast), payload.toString())
+}
+
+internal suspend fun World.generateRoleStates(model: WorldModel): Map<String, String> {
+    val request = currentStateRequest()
+    val raw = model.complete(WorldRequest(present, null, request.messages, present.map { it.name }.toSet(),
+        generation = request))
+    val commit = prepareCurrentStateCommit(request.baseline, request.decode(raw))
+    commit.problem?.let { throw ApiError(422, "角色状态生成未通过校验（$it），本轮尚未发送正文；输入已保留。") }
+    return commit.writes.associate { it.owner.id to it.next }
 }

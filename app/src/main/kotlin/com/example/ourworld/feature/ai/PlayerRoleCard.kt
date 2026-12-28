@@ -20,14 +20,20 @@ data class PlayerRoleCard(
 
     internal fun prompt(): String {
         if (isEmpty) return ""
-        return buildString {
-            appendLine("【我的角色（玩家主角）】")
-            appendLine("以下设定仅供理解玩家所扮演的主角，不代表在场角色必然知晓其中的私人信息或经历。玩家本轮实际输入优先于设定、旧剧情和自定义提示词；不得代替玩家说话、决定或行动，不得改写、转述为其他角色的台词或擅自补全玩家原话。玩家不属于候选发言角色。")
+        return promptSections().legacy
+    }
+
+    internal fun promptSections(): CreativePromptSections {
+        if (isEmpty) return CreativePromptSections()
+        val heading = "【我的角色（玩家主角）】"
+        val rules = "以下设定仅供理解玩家所扮演的主角，不代表在场角色必然知晓其中的私人信息或经历。玩家本轮实际输入优先于设定、旧剧情和自定义提示词；不得代替玩家说话、决定或行动，不得改写、转述为其他角色的台词或擅自补全玩家原话。玩家不属于候选发言角色。"
+        val fields = buildString {
             for ((label, value) in fields()) if (value.isNotBlank()) {
                 appendLine(label + "：")
                 appendLine(value)
             }
         }.trimEnd()
+        return CreativePromptSections("$heading\n$rules\n$fields", rules.replace("以下设定", "$heading 中的设定"), "$heading\n$fields")
     }
     internal fun validated(): PlayerRoleCard {
         // Fixed character cap prevents an enormous UI field; the existing request token

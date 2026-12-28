@@ -18,7 +18,7 @@ class ContactCanonSqlTest {
     @Test fun sameCopyRoutingAndOlderChapterCutoff() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val store = CreativeStore.get(app)
-        val a = store.createChapterCopy("私聊联动_合成A")
+        val a = store.createChapterCopy("私聊联动_合成A", recall=true)
         val b = store.createChapterCopy("私聊联动_合成B")
         try {
             val roleA = store.saveCharacter(a, null, "阿唯", "合成人物")!!.id

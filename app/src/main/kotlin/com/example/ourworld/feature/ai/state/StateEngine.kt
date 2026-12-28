@@ -141,3 +141,34 @@ private fun applyChange(values: JSONObject, field: StateField, listItem: Boolean
     return true
 }
 
+
+/** Mainline current-state generation: no evidence is requested or fabricated.
+ * Verify the complete explicit writable frame and apply the same typed values
+ * used by manual/scene operations, without changing their evidence policy. */
+internal fun prepareCurrentStateCommit(baseline:StateBaseline,operations:List<StatePlanChange>):StateCommit {
+    val staged=linkedMapOf<StateOwner,JSONObject>()
+    val seen=mutableSetOf<Pair<String,String>>()
+    fun rejected(issue:StatePlanIssue)=StateCommit(baseline.schema,problem=issue.label)
+    for(change in operations){
+        val owner=baseline.owners.singleOrNull{it.target==change.target} ?:return rejected(StatePlanIssue.Target)
+        val field=baseline.schema.fields.singleOrNull{it.scope==owner.scope && it.path==change.path}
+            ?:return rejected(StatePlanIssue.Path)
+        if(field.locked)return rejected(StatePlanIssue.Locked)
+        if(!seen.add(owner.target to field.path))return rejected(StatePlanIssue.Duplicate)
+        if(change.op !in setOf("set","remove"))return rejected(StatePlanIssue.Operation)
+        if(change.op=="remove" && (change.value!=null || field.id=="built-in:meals"))
+            return rejected(StatePlanIssue.Operation)
+        if(change.op=="set" && (change.value==null || !field.kind.accepts(change.value)))
+            return rejected(StatePlanIssue.Type)
+        val raw=staged.getOrPut(owner){JSONObject(owner.snapshot.json)}
+        if(!applyChange(raw,field,false,StateChange(owner.target,change.op,field.path,change.value,"")))
+            return rejected(StatePlanIssue.Type)
+    }
+    val writes=staged.mapNotNull{(owner,raw)->
+        val fields=baseline.schema.forScope(owner.scope)
+        val before=JSONObject(owner.snapshot.json)
+        if(fields.all{sameStateValue(before.stateValue(it.path),raw.stateValue(it.path))})null
+        else StateWrite(owner,projectState(raw,fields).toString())
+    }
+    return StateCommit(baseline.schema,writes,observed=baseline.owners)
+}

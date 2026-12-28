@@ -38,7 +38,8 @@ internal data class StateSchema(val fields: List<StateField>) {
         fields.filter { it.scope == scope }
     } else {
         val custom = fields.filter { it.scope == scope }
-        listOf(StateField("overview", OVERVIEW_PATH, locked = custom.isNotEmpty())) + custom
+        // The legacy overview is retained for manual editing, never an implicit automatic field.
+        listOf(StateField("overview", OVERVIEW_PATH, locked = true)) + custom
     }
 
     fun encode(): String = JSONArray(fields.map { field ->

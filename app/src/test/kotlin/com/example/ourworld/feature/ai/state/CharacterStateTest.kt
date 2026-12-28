@@ -37,7 +37,11 @@ class CharacterStateTest {
         assertEquals(listOf("/当前状态", "/外观/翼"), schema.forScope(StateScope.Role).map { it.path })
         assertFalse(StateSchema(listOf(StateField("old", "/当前状态"))).isValid())
         assertFalse(StateSchema(listOf(StateField("a", "/外观"), StateField("b", "/外观/翼"))).isValid())
-        assertFalse(StateSchema(emptyList()).forScope(StateScope.Role).single().locked)
+        assertTrue(StateSchema(emptyList()).forScope(StateScope.Role).single().locked)
+        val cleared = baseline.copy(schema = StateSchema(emptyList()))
+        assertFalse(cleared.canTrackChanges())
+        assertFalse("stateChanges" in mainlineStateContextSections(cleared).legacy)
+        assertFalse("/当前状态" in mainlineStateContextSections(cleared).legacy)
     }
 
     @Test fun readOnlyOrEmptyBaselineDoesNotAskForChanges() {

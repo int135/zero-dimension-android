@@ -78,4 +78,50 @@ class CastGenerationTest {
         assertThrows(ApiError::class.java) { parseCast(names("周") + "多余文本", 1) }
         Unit
     }
+
+    @Test fun perRoleCharacterLimitPreservesExistingAndRejectsAnEntireOversizeImport() = runBlocking {
+        val prior = requireNotNull(store.readableDatabase.activeCreativeCopy())
+        val copy = store.createAndSelect("角色字数合成验收", false)
+        try {
+            val atLimit = "设".repeat(598) + "😀。"
+            val tooLong = atLimit + "字"
+            assertEquals(600, characterProfileLength(atLimit))
+            assertEquals(601, characterProfileLength(tooLong))
+            val first = requireNotNull(store.saveCharacter(copy, null, "保留角色", atLimit))
+            val saved = store.characters(copy)
+            assertEquals(atLimit, first.profile)
+            assertTrue(runCatching { store.saveCharacter(copy, first.id, first.name, tooLong) }.exceptionOrNull() is ApiError)
+            assertTrue(runCatching { store.saveCharacter(copy, null, "超限角色", "a".repeat(601)) }.exceptionOrNull() is ApiError)
+            assertTrue(runCatching {
+                store.importCast(copy, listOf(CastDraft("正常候选", "可以保存。"), CastDraft("超限候选", tooLong)))
+            }.exceptionOrNull() is ApiError)
+            assertEquals(saved, store.characters(copy))
+
+            // Mimic a legacy over-limit profile in this test-only row: reading/new validation
+            // never truncates it, but the user can shorten the visible draft and save it.
+            store.writableDatabase.execSQL("UPDATE creative_characters SET profile=? WHERE id=?", arrayOf(tooLong, first.id))
+            assertEquals(tooLong, store.characters(copy).single().profile)
+            assertTrue(runCatching { store.saveCharacter(copy, first.id, first.name, tooLong) }.exceptionOrNull() is ApiError)
+            assertEquals(tooLong, store.characters(copy).single().profile)
+            assertEquals(atLimit, store.saveCharacter(copy, first.id, first.name, atLimit)?.profile)
+
+            // A generated over-limit candidate stays visible so it can be edited. It is never
+            // clipped, and the checked persistence path rejects it until the editor fixes it.
+            var candidates = emptyList<CastDraft>()
+            generateCastBatches(CastRequest(1, "合成", false, false, false), CastSource(emptyList(), "", ""), true,
+                { candidates = it }) {
+                JSONObject().put("characters", JSONArray().put(JSONObject().put("name", "模型候选").put("profile", tooLong))).toString()
+            }
+            assertEquals(tooLong, candidates.single().profile)
+            assertTrue(runCatching { checkedCast(candidates, emptyList()) }.exceptionOrNull() is ApiError)
+            assertTrue(runCatching { store.importCast(copy, candidates) }.exceptionOrNull() is ApiError)
+            assertEquals(listOf("保留角色"), store.characters(copy).map { it.name })
+            store.importCast(copy, listOf(candidates.single().copy(profile=atLimit)))
+            assertEquals(listOf(atLimit, atLimit), store.characters(copy).map { it.profile })
+        } finally {
+            store.select(prior.id)
+            store.removeCopy(copy)
+            if (!prior.explicit) store.writableDatabase.execSQL("UPDATE copies SET selected=0 WHERE id=?", arrayOf(prior.id))
+        }
+    }
 }

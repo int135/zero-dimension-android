@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 /** Index one row per committed turn; visits, private messages, drafts and incomplete turns are excluded. */
 internal fun createSharedPlot(db: SQLiteDatabase) {
+    createOverviewReset(db)
     db.execSQL("""CREATE TABLE plot_reference(input_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         source_label TEXT NOT NULL, full_text TEXT NOT NULL, early_text TEXT NOT NULL)""")
     db.execSQL("""CREATE TABLE plot_turn(seq INTEGER PRIMARY KEY AUTOINCREMENT,copy_id TEXT NOT NULL REFERENCES copies(id) ON DELETE CASCADE,
@@ -85,35 +86,44 @@ internal fun createSharedPlot(db: SQLiteDatabase) {
         WHERE a.id=NEW.reply_id AND a.role='assistant' AND a.complete=1 AND trim(a.body)<>''; END""")
 }
 
+internal data class OverviewReset(val version:Long=0,val messageFloor:Long=0,val plotFloor:Long=0)
+internal fun createOverviewReset(db:SQLiteDatabase) {
+    db.execSQL("CREATE TABLE IF NOT EXISTS overview_reset(singleton INTEGER PRIMARY KEY,version INTEGER NOT NULL,message_floor INTEGER NOT NULL,plot_floor INTEGER NOT NULL)")
+    db.execSQL("INSERT OR IGNORE INTO overview_reset VALUES(1,0,0,0)")
+}
+internal fun SQLiteDatabase.overviewReset():OverviewReset =
+    queryList("SELECT version,message_floor,plot_floor FROM overview_reset WHERE singleton=1"){OverviewReset(getLong(0),getLong(1),getLong(2))}.single()
+
 internal data class PlotScope(val kind: Int, val id: String)
 internal data class PlotScene(val place: String, val name: String, val id: String, val text: String, val pending: Boolean)
-internal data class PlotVersion(val head: Long, val through: Long, val epoch: Long, val total: String) {
+internal data class PlotVersion(val head: Long, val through: Long, val epoch: Long, val total: String, val floor:Long=0) {
     val current get() = head == through
 }
 internal fun SQLiteDatabase.plotVersion(copy: String) = queryList("""SELECT
-    COALESCE((SELECT MAX(seq) FROM plot_turn WHERE copy_id=?),0),
-    COALESCE((SELECT MAX(seq) FROM plot_step WHERE copy_id=?),0),
+    MAX((SELECT plot_floor FROM overview_reset WHERE singleton=1),COALESCE((SELECT MAX(seq) FROM plot_turn WHERE copy_id=?),0)),
+    MAX((SELECT plot_floor FROM overview_reset WHERE singleton=1),COALESCE((SELECT MAX(seq) FROM plot_step WHERE copy_id=?),0)),
     COALESCE((SELECT revision FROM plot_revision WHERE copy_id=?),0),
-    COALESCE((SELECT total FROM plot_step WHERE copy_id=? ORDER BY seq DESC LIMIT 1),'')""", Array(4) { copy }) {
-    PlotVersion(getLong(0),getLong(1),getLong(2),getString(3))
+    COALESCE((SELECT total FROM plot_step WHERE copy_id=? AND seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1) ORDER BY seq DESC LIMIT 1),''),
+    (SELECT plot_floor FROM overview_reset WHERE singleton=1)""", Array(4) { copy }) {
+    PlotVersion(getLong(0),getLong(1),getLong(2),normalizePlotSummary(getString(3)),getLong(4))
 }.single()
 
 internal data class PlotCoverage(val done:Int=0,val total:Int=0,val issue:PlotIssue?=null)
 internal fun SQLiteDatabase.plotCoverage(copy:String):PlotCoverage {
     val v=plotVersion(copy)
-    val (done,total)=queryList("SELECT COALESCE(SUM(CASE WHEN seq<=CAST(? AS INTEGER) THEN 1 ELSE 0 END),0),COUNT(*) FROM plot_turn WHERE copy_id=?",
-        arrayOf(v.through.toString(),copy)){ getInt(0) to getInt(1) }.single()
+    val (done,total)=queryList("SELECT COALESCE(SUM(CASE WHEN seq<=CAST(? AS INTEGER) THEN 1 ELSE 0 END),0),COUNT(*) FROM plot_turn WHERE copy_id=? AND seq>?",
+        arrayOf(v.through.toString(),copy,v.floor.toString())){ getInt(0) to getInt(1) }.single()
     val issue=queryList("SELECT issue FROM plot_attempt WHERE copy_id=? AND head=? AND through_seq=? AND epoch=?",
         arrayOf(copy,v.head.toString(),v.through.toString(),v.epoch.toString())){ getString(0) }.singleOrNull()
     return PlotCoverage(done,total,PlotIssue.entries.find{it.name==issue})
 }
 
 internal fun SQLiteDatabase.plotScenes(copy: String) = queryList("""SELECT s.place,s.title,s.id,
-    COALESCE((SELECT p.local_text FROM plot_step p WHERE p.copy_id=s.copy_id AND p.kind=1 AND p.scope=s.id ORDER BY p.seq DESC LIMIT 1),''),
-    COALESCE((SELECT MAX(seq) FROM plot_step WHERE copy_id=s.copy_id AND kind=1 AND scope=s.id),0)<
-    COALESCE((SELECT MAX(seq) FROM plot_turn WHERE copy_id=s.copy_id AND kind=1 AND scope=s.id),0)
+    COALESCE((SELECT p.local_text FROM plot_step p WHERE p.copy_id=s.copy_id AND p.kind=1 AND p.scope=s.id AND p.seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1) ORDER BY p.seq DESC LIMIT 1),''),
+    COALESCE((SELECT MAX(seq) FROM plot_step WHERE copy_id=s.copy_id AND kind=1 AND scope=s.id AND seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1)),0)<
+    COALESCE((SELECT MAX(seq) FROM plot_turn WHERE copy_id=s.copy_id AND kind=1 AND scope=s.id AND seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1)),0)
     FROM scene_conversations s WHERE s.copy_id=? ORDER BY s.place,s.created_tick,s.rowid""", arrayOf(copy)) {
-    PlotScene(getString(0),getString(1),getString(2),getString(3),getInt(4)!=0)
+    PlotScene(getString(0),getString(1),getString(2),normalizePlotSummary(getString(3)),getInt(4)!=0)
 }
 
 internal data class PlotFact(val seq: Long,val scope: PlotScope,val answer: Long,val source: String,val text: String)
@@ -122,10 +132,8 @@ internal data class PlotPair(val local: String,val full: String)
 
 internal fun SQLiteDatabase.plotBatch(copy: String, version: PlotVersion,throughHead:Long=version.head): PlotBatch? {
     val facts=mutableListOf<PlotFact>()
-    var room=3500
     rawQuery("""SELECT p.seq,p.kind,p.scope,p.answer,p.legacy,t.title,
-        CASE WHEN length(q.body)>2200 THEN substr(q.body,1,1100)||'…'||substr(q.body,-1100) ELSE q.body END,
-        CASE WHEN length(a.body)>6200 THEN substr(a.body,1,3100)||'…'||substr(a.body,-3100) ELSE a.body END,
+        q.id,a.id,
         e.place,s.title,e.turn FROM plot_turn p
         LEFT JOIN threads t ON p.kind=0 AND t.id=p.scope AND t.copy_id=p.copy_id
         LEFT JOIN messages q ON q.id=p.question LEFT JOIN messages a ON a.id=p.answer
@@ -138,9 +146,10 @@ internal fun SQLiteDatabase.plotBatch(copy: String, version: PlotVersion,through
             val source=if(scope.kind==0) "主线章节「"+rows.getString(5)+"」" else "场景「"+rows.getString(8)+"」会话「"+(rows.getString(9)?:"会话 1")+"」"
             val material=try {
                 if(scope.kind==0) {
-                    val q=rows.getString(6);val a=rows.getString(7)
+                    val q=if(rows.isNull(6))null else queryList("SELECT body FROM messages WHERE id=? AND thread_id=?",arrayOf(rows.getLong(6).toString(),scope.id)){getString(0)}.singleOrNull()
+                    val a=if(rows.isNull(7))null else queryList("SELECT body FROM messages WHERE id=? AND thread_id=?",arrayOf(rows.getLong(7).toString(),scope.id)){getString(0)}.singleOrNull()
                     if(q==null || a.isNullOrBlank()) throw PlotProblem(PlotIssue.SOURCE)
-                    "玩家提交："+memoryEvidence(q,320)+"\n已完成正文："+memoryEvidence(a,1050)
+                    "玩家提交："+q+"\n已完成正文："+a
                 } else {
                     val obj=JSONObject(rows.getString(10) ?: throw PlotProblem(PlotIssue.SOURCE))
                     val replies=obj.getJSONArray("replies")
@@ -159,17 +168,14 @@ internal fun SQLiteDatabase.plotBatch(copy: String, version: PlotVersion,through
                 if(facts.isNotEmpty()) break // Commit a valid prefix first. Never skip an unreadable turn.
                 throw PlotProblem(PlotIssue.SOURCE)
             }
-            val text=(if(rows.getInt(4)!=0) "旧档，跨线路先后未知。\n" else "")+memoryEvidence(material,1450)
-            val cost=estimateCreativeTokens(text)+25
-            if(cost>room && facts.isNotEmpty())break
+            val text=(if(rows.getInt(4)!=0) "旧档，跨线路先后未知。\n" else "")+material
             facts+=PlotFact(rows.getLong(0),scope,rows.getLong(3),source,text)
-            room-=cost
         }
     }
     val scope=facts.firstOrNull()?.scope ?: return null
-    val local=queryList("""SELECT local_text FROM plot_step WHERE copy_id=? AND kind=? AND scope=? ORDER BY seq DESC LIMIT 1""",
+    val local=queryList("""SELECT local_text FROM plot_step WHERE copy_id=? AND kind=? AND scope=? AND seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1) ORDER BY seq DESC LIMIT 1""",
         arrayOf(copy,scope.kind.toString(),scope.id)) { getString(0) }.firstOrNull().orEmpty()
-    return PlotBatch(version,facts,local)
+    return PlotBatch(version,facts,normalizePlotSummary(local))
 }
 
 internal fun SQLiteDatabase.storePlotBatch(copy:String,batch:PlotBatch,pair:PlotPair,automatic:Boolean):Boolean {

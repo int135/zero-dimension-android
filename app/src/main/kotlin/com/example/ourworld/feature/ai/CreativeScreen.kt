@@ -266,7 +266,7 @@ private fun CopyEditor(
     onSave: (name: String, recall: Boolean) -> Unit,
 ) {
     var name by remember(copy) { mutableStateOf(copy?.name.orEmpty()) }
-    var recall by remember(copy) { mutableStateOf(copy?.recall ?: true) }
+    var recall by remember(copy) { mutableStateOf(copy?.recall ?: false) }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
         title = { Text(if (copy == null) "新建副本" else "编辑副本") },

@@ -49,6 +49,7 @@ internal object LiteGenerator {
         val maxTokens: Int?,
         val state: Boolean,
         val recovery: Boolean,
+        val planSchema: String? = null,
     )
 
     // Keep reply first. The original engine still validates paths, ownership and evidence.
@@ -93,7 +94,8 @@ internal object LiteGenerator {
             ),
             enableResponseFormat = constrain,
         )
-        val format = if (constrain) ResponseFormat.json(stateSchema(request.recovery)) else null
+        val format = if (constrain) ResponseFormat.json(
+            request.planSchema ?: stateSchema(request.recovery)) else null
         val session = lease.engine.createConversation(config)
         try {
             // Native callbacks cannot suspend; the SDK's default Flow silently drops chunks

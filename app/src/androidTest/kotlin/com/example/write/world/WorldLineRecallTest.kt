@@ -40,7 +40,7 @@ class WorldLineRecallTest {
             assertEquals(file.canonicalPath, File(db.path).canonicalPath)
             val wdb = WorldDatabase(sqlStore)
             val repo = WorldRepository(wdb) { error("Recall must not invoke a model") }
-            db.execSQL("INSERT INTO copies(id,name,selected) VALUES ('c','测试副本',1),('z','另一副本',0)")
+            db.execSQL("INSERT INTO copies(id,name,selected,auto_overview) VALUES ('c','测试副本',1,1),('z','另一副本',0,1)")
             val cast = listOf("温良", "苏澄").map { name ->
                 runBlocking { sqlStore.saveCharacter("c", null, name, "") }!!.let { WorldRole(it.name,"",it.id) }
             }

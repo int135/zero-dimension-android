@@ -38,6 +38,7 @@ class ContinuationBridgeTest {
             val current = workspace.chapters(book)[1]
             val (chapter, copy) = openCreativeChapter(workspace, current.id, store)
             created += copy
+            store.setAutoOverview(copy, true) // This scenario explicitly consumes a saved chapter overview.
             val other = store.createChapterCopy("不同副本").also { created += it }
             turn(other, null, "不同副本的秘密不应发给模型。")
             store.saveCharacter(copy, null, "阿凛", "阿凛是修表匠，只相信看得见的证据。")
@@ -77,8 +78,14 @@ class ContinuationBridgeTest {
         val other = store.createChapterCopy("另一副本")
         try {
             val repo = CreativeRepository(store, LocalModelClient(context, localOnly = true), CreativeCopy(copy, "概要测试", true))
-            assertTrue(repo.autoOverview())
+            assertFalse(repo.autoOverview())
             assertFalse(repo.stateEnabled())
+            assertFalse(store.autoOverview(other))
+            assertFalse(store.copies().single { it.id == other }.recall)
+            assertFalse(store.stateEnabled(other))
+            repo.setAutoOverview(true)
+            store.setAutoOverview(other, true)
+            assertTrue(repo.autoOverview())
             val a = store.saveCharacter(copy, null, "甲", "负责采购")!!
             val b = store.saveCharacter(copy, null, "乙", "负责修理")!!
             val first = turn(copy, null, "甲和乙已修好船。")
@@ -103,6 +110,7 @@ class ContinuationBridgeTest {
             assertFalse(repo.stateEnabled())
             // Current chapter summary and raw prose are not substitutes for a saved whole-plot overview.
             assertEquals("", WorldDatabase(store).read().active!!.mainline)
+            repo.setAutoOverview(true)
             assertTrue(refresh(anchor))
             val latest = store.storyChapters(copy).single()
             val savedFull = "全文：修好的船已经返航。"

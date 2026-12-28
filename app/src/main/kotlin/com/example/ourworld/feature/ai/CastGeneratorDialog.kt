@@ -59,6 +59,7 @@ internal fun CastGeneratorDialog(repository: CreativeRepository, onClose: () -> 
     val busy = job != null || saving
     val selected = drafts.filterIndexed { i, _ -> i !in skipped }
 
+    val oversize = selected.any { characterProfileLength(it.profile) > CREATIVE_CHARACTER_PROFILE_LIMIT }
     val duplicates = selected.groupingBy { it.name.trim().lowercase() }.eachCount()
         .filter { it.value > 1 || it.key in existingNames }.keys
 
@@ -143,7 +144,7 @@ internal fun CastGeneratorDialog(repository: CreativeRepository, onClose: () -> 
                             }
                         }
                         item {
-                            OutlinedTextField(brief, { if (it.length <= 600) brief = it }, enabled = !busy,
+                            OutlinedTextField(brief, { brief = it }, enabled = !busy,
                                 label = { Text("生成要求（选填）") }, placeholder = { Text("例如，一支海上搜救队，有不同的专长和彼此隐瞒的秘密。") },
                                 minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth().testTag("cast.brief"))
                         }
@@ -175,6 +176,8 @@ internal fun CastGeneratorDialog(repository: CreativeRepository, onClose: () -> 
                                         Text(role.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                                         if (i !in skipped && role.name.trim().lowercase() in duplicates)
                                             Text("重名", color = MaterialTheme.colorScheme.error)
+                                        if (characterProfileLength(role.profile) > CREATIVE_CHARACTER_PROFILE_LIMIT)
+                                            Text("超过 600 字", color = MaterialTheme.colorScheme.error)
                                     }
                                     // 默认收起长人设，便于一次比较多名角色。
                                     var expanded by remember(role.profile) { mutableStateOf(false) }
@@ -192,6 +195,7 @@ internal fun CastGeneratorDialog(repository: CreativeRepository, onClose: () -> 
                     }
                 }
                 if (duplicates.isNotEmpty()) Text("有同名角色，请改名或取消勾选", color = MaterialTheme.colorScheme.error)
+                else if (oversize) Text("选中的角色设定超过 600 字，请编辑或取消勾选", color = MaterialTheme.colorScheme.error)
                 else error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 if (job != null) {
                     TextButton(onClick = { job?.cancel() }) { Text("停止生成") }
@@ -203,7 +207,7 @@ internal fun CastGeneratorDialog(repository: CreativeRepository, onClose: () -> 
                             if (drafts.size < count) generate() else reset = true
                         }) { Text(if (drafts.size < count) "继续生成" else "全部重生成") }
                         Spacer(Modifier.weight(1f))
-                        Button(enabled = !saving && selected.isNotEmpty() && duplicates.isEmpty(), modifier = Modifier.testTag("cast.import"),
+                        Button(enabled = !saving && selected.isNotEmpty() && duplicates.isEmpty() && !oversize, modifier = Modifier.testTag("cast.import"),
                             onClick = {
                                 saving = true
                                 error = null

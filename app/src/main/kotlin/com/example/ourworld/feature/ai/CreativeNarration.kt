@@ -44,24 +44,34 @@ internal fun addressedSpeaker(cards: List<CreativeCharacter>, input: CreativeInp
 }
 
 // 身份提示放在历史、状态协议之后。使用当前副本原名，不引入示例人物。
-internal fun novelDirection(cards: List<CreativeCharacter>, input: CreativeInput?, addressed: String?): String {
-    if (cards.size < 2) return ""
+internal fun novelDirectionSections(cards: List<CreativeCharacter>, input: CreativeInput?, addressed: String?): CreativePromptSections {
+    if (cards.size < 2) return CreativePromptSections()
     val speech = input?.dialogue.orEmpty()
     val focus = mentionedNames(input?.scene.orEmpty() + "\n" + speech, cards.map { it.name })
     val cast = if (cards.size <= 6) cards else cards.sortedByDescending { it.name in focus }.take(6)
-    return buildString {
-        appendLine("【本轮小说正文】你是执笔者，不扮演其中任何一人。读者即故事中的“我”，独立于以下角色。")
+    val intro = "【本轮小说正文】你是执笔者，不扮演其中任何一人。读者即故事中的“我”，独立于以下角色。"
+    val mapping = buildString {
         for (role in cast) {
             append("角色原名「").append(role.name).append("」")
-            if (role.profile.isNotBlank()) append("对应").append(fitCreativeText(role.profile.replace('\n', ' '), 65))
+            if (role.profile.isNotBlank()) append("对应").append(role.profile)
             appendLine()
         }
         if (addressed != null) appendLine("本轮指定回应者为「$addressed」，请用「$addressed」的姓名引出其动作和台词。按场景安排其回应。")
+    }.trimEnd()
+    val directions = buildString {
         appendLine("写连贯小说段落。人物出场和切换时以对应的完整姓名起笔，明确谁在行动、谁在说话。姓名、身份、经历、物品不得互换。")
         appendLine("旁白一律用“我”指用户，不用第二人称。用姓名和动作引出台词。不要裸写台词、角色标签或照抄历史中的错称。")
         append("旁白从我的眼睛看出去，用“向我走来”“看着我”“落在我身上”等自然表述。默认全篇中文。对比不同角色时，用姓名和动词说清谁做什么、谁使用什么，保持各自的说话习惯。")
     }
+    return CreativePromptSections("$intro\n$mapping\n$directions", intro.replace("以下角色", "【本轮小说角色映射】中的角色") + "\n$directions", "【本轮小说角色映射】\n$mapping")
 }
+
+internal fun novelDirection(cards: List<CreativeCharacter>, input: CreativeInput?, addressed: String?): String =
+    novelDirectionSections(cards, input, addressed).legacy
+
+// Keep the same role-name/profile mapping and explicit responder, but omit the old multi-role prose rules.
+internal fun mainlineNovelSections(cards: List<CreativeCharacter>, input: CreativeInput?, addressed: String?): CreativePromptSections =
+    novelDirectionSections(cards, input, addressed).data.let { CreativePromptSections(legacy = it, data = it) }
 
 // 职业、分工和工具依赖人设，即使同一句问了当前状态，也需要完整的角色上下文。
 internal val identityQuestion = Regex("""身份|姓名|名字|哪位|是谁|负责|职业|专业|擅长|分工|工作|工具|做什么的|干什么的""")

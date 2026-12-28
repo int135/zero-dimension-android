@@ -36,7 +36,7 @@ class PlotRecoveryDialogTest {
             override fun getApplicationContext():Context=this
         }
         val ctor=CreativeStore::class.java.getDeclaredConstructor(Context::class.java).apply{isAccessible=true}
-        val store=ctor.newInstance(isolated);val copy=runBlocking{store.copies().first()}
+        val store=ctor.newInstance(isolated);val copy=runBlocking{store.copies().first().also { store.setAutoOverview(it.id,true) }}
         SQLiteDatabase.create(null).use { old ->
             old.execSQL("CREATE TABLE plot_attempt(copy_id TEXT PRIMARY KEY,head INTEGER,through_seq INTEGER,epoch INTEGER)")
             old.execSQL("INSERT INTO plot_attempt VALUES('old',15,7,1)")

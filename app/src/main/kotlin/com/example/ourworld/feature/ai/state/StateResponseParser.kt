@@ -22,13 +22,13 @@ internal data class FinishedStateResponse(
 }
 
 // JSON 对象与旧式文本加状态块共用一次流。任何状态数据都只由完整包产生。
-internal class StateResponseParser(private val online: Boolean = false) {
+internal class StateResponseParser(private val online: Boolean = false, repeatedEnvelope:Boolean=false) {
     private var head: String? = ""
     private var tail = ""
     private val payload = StringBuilder()
     private val preview = JsonReplyPreview()
+    private val orphan = OrphanStateTail(repeatedEnvelope=repeatedEnvelope)
     private var started = false
-    private var trailingObject = false
     private var overflow = false
     private var envelope = false
     private var fenced = false
@@ -56,21 +56,16 @@ internal class StateResponseParser(private val online: Boolean = false) {
             buffer(incoming, if (online) Int.MAX_VALUE else 48_000)
             return if (overflow) "" else preview.accept(incoming)
         }
+        return plain(orphan.accept(incoming))
+    }
+
+    private fun plain(incoming: String): String {
         if (started) {
-            buffer(incoming, if (trailingObject) 1_048_576 else 16_000)
+            buffer(incoming)
             return ""
         }
         val text = tail + incoming
-        // 有的服务先给散文，再另起一行输出 JSON。跨流式分片暂存该行，避免状态数据进入正文。
-        val jsonStart = text.indexOf("\n{")
         val start = text.indexOf(STATE_OPEN, ignoreCase = true)
-        if (jsonStart >= 0 && (start < 0 || jsonStart < start)) {
-            started = true
-            trailingObject = true
-            tail = ""
-            buffer(text.substring(jsonStart), 1_048_576)
-            return text.substring(0, jsonStart)
-        }
         if (start >= 0) {
             started = true
             tail = ""
@@ -84,34 +79,34 @@ internal class StateResponseParser(private val online: Boolean = false) {
         return text.dropLast(held)
     }
 
+    private var drained=false
     fun finish(): FinishedStateResponse {
+        if(drained) return FinishedStateResponse("",null)
+        drained=true
         if (head != null) return FinishedStateResponse("", null, "模型没有返回正文或状态数据")
         if (overflow) return FinishedStateResponse("", null, "结构化回复超过本机长度限制")
         if (envelope) return finishEnvelope()
-        val remainder = tail.takeUnless { it.length >= 6 }.orEmpty()
+        val end = orphan.finish()
+        val last = plain(end.literal)
+        val remainder = last + tail.takeUnless { it.length >= 6 }.orEmpty()
+        if (end.protocol && !started) return FinishedStateResponse(remainder, end.changes, INVALID_CHANGES.takeIf { end.changes == null })
         if (!started) return FinishedStateResponse(remainder, null, MISSING_CHANGES)
         val text = payload.toString().trim()
-        if (trailingObject) {
-            val changes = runCatching {
-                JsonReader(StringReader(text)).use { reader ->
-                    reader.beginObject()
-                    require(reader.nextName() in setOf("stateChanges", "state_changes"))
-                    val result = reader.readChanges()
-                    reader.endObject()
-                    require(reader.peek() == JsonToken.END_DOCUMENT)
-                    result
-                }
-            }.getOrNull()
-            if (changes != null) return FinishedStateResponse("", changes)
-            if (Regex("""^\{\s*"state(?:Changes|_changes)"\s*:""").containsMatchIn(text))
-                return FinishedStateResponse("", null, INVALID_CHANGES)
-            return FinishedStateResponse(payload.toString(), null, MISSING_CHANGES)
-        }
         if (!text.endsWith(STATE_CLOSE, ignoreCase = true)) {
             return FinishedStateResponse(remainder, null, "状态变更块没有闭合")
         }
         val changes = parseStateChanges(text.dropLast(STATE_CLOSE.length).trim())
         return FinishedStateResponse(remainder, changes, INVALID_CHANGES.takeIf { changes == null })
+    }
+
+    // On disconnect only release already established prose; never flush a partial JSON protocol as text.
+    fun interruptRemainder(): String {
+        if(drained) return ""
+        drained=true
+        if(head!=null || envelope || started) return ""
+        val end=orphan.finish()
+        val last=plain(end.literal)
+        return last + tail.takeUnless { it.length >= 6 }.orEmpty()
     }
 
     private fun finishEnvelope(): FinishedStateResponse {

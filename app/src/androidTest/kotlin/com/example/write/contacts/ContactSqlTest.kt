@@ -193,7 +193,11 @@ class ContactSqlTest {
         db.execSQL("ALTER TABLE threads ADD COLUMN story_order INTEGER DEFAULT 0")
         db.execSQL("CREATE TABLE creative_story_memory(thread_id TEXT,through INTEGER,overview TEXT,total_key TEXT,total TEXT,failure TEXT DEFAULT '')")
         val realStore = CreativeStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
-        val sql = ContactDatabase({ db }, realStore::mainlineContext)
+        // The synthetic v22 fixture is intentionally a legacy chapter-chain reader.
+        // Supply the current global reset metadata and explicitly opt this summary test in.
+        com.example.ourworld.feature.ai.createOverviewReset(db)
+        db.execSQL("ALTER TABLE copies ADD COLUMN auto_overview INTEGER NOT NULL DEFAULT 1")
+        val sql = ContactDatabase({ db }, realStore::mainlineContextForModel)
         fun save(thread: String, through: Long, total: String) {
             val chapter = com.example.ourworld.feature.ai.StoryChapter(
                 com.example.ourworld.feature.ai.AiThread(thread, "章"), through, through, "单章细节，不是全文", "", "", "", 1, 1, 0)

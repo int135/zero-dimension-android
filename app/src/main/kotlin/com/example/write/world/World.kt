@@ -95,8 +95,6 @@ data class WorldInput(val scene: String = "", val dialogue: String = "") {
     }.joinToString("\n\n")
 }
 
-internal const val WORLD_INPUT_LIMIT = 800
-
 data class WorldVisit(val tick: Long, val place: String, val time: String, val witnesses: List<String>)
 data class WorldTurn(
     val id: String,

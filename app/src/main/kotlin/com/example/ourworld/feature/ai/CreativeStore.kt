@@ -7,6 +7,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.state.StateCommit
+import com.example.ourworld.feature.ai.state.StatePlanChange
+import com.example.ourworld.feature.ai.state.prepareCurrentStateCommit
+import com.example.ourworld.feature.ai.state.QuickNarrativeOutput
+import com.example.ourworld.feature.ai.state.StateBaseline
+import com.example.ourworld.feature.ai.state.StatePlanIssue
+import com.example.ourworld.feature.ai.state.StatePlanGuard
 import com.example.ourworld.feature.ai.state.StateSchema
 import com.example.ourworld.feature.ai.state.StateStore
 import com.example.ourworld.feature.ai.state.StateWrite
@@ -23,6 +29,8 @@ import com.example.write.world.migrateWorldConversations
 import com.example.write.world.removeUnusedDefaultWorldScenes
 import java.io.File
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -50,10 +58,12 @@ private data class CreativeRollbackInput(val body: String, val split: Boolean?)
 
 // 创作记录与原助手分库，副本是所有会话读写和检索的边界。
 internal class CreativeStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 30,
+    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 33,
 ) {
     private val app = context.applicationContext
-    val plotSync by lazy { SharedPlotSync({ writableDatabase }) { batch ->
+    val plotThresholdNotices=PlotThresholdNotices()
+    val overviewChanges=MutableStateFlow(0L)
+    val plotSync by lazy { SharedPlotSync({ writableDatabase }, notices=plotThresholdNotices) { batch ->
         generatePlotPair(com.example.ourworld.core.data.LocalModelClient(app),batch)
     } }
     suspend fun plotCopy() = read { it.activeCreativeCopy()?.id }
@@ -71,12 +81,19 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
 
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
+    override fun onOpen(db:SQLiteDatabase) {
+        super.onOpen(db)
+        // Any staged batch surviving a process shutdown never got its completed
+        // reply; drop only that batch and its staged field rows.
+        if(!db.isReadOnly && db.version>=33) db.delete("creative_generated_state_attempts",null,null)
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE copies(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', writing_style TEXT NOT NULL DEFAULT '',
                 player_role TEXT NOT NULL DEFAULT '',
-                recall INTEGER NOT NULL DEFAULT 1, selected INTEGER NOT NULL DEFAULT 0,
+                recall INTEGER NOT NULL DEFAULT 0, selected INTEGER NOT NULL DEFAULT 0,
                 editor_thread TEXT, draft TEXT NOT NULL DEFAULT '',
                 next_thread_number INTEGER NOT NULL DEFAULT 0,
                 split_input INTEGER NOT NULL DEFAULT 0, scene_draft TEXT NOT NULL DEFAULT '',
@@ -104,7 +121,6 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         createCharacters(db)
         createCharacterInteractions(db)
         createRetiredCharacterMemory(db)
-        createMemoryRules(db)
         StateStore.create(db)
         StateStore.createUndo(db)
         createStoryMemory(db)
@@ -119,11 +135,13 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         createSharedPlot(db)
         createMemoryCycles(db)
         createMemoryBoundary(db)
+        HistoryState.create(db)
+        GeneratedState.create(db)
         insertCopy(db, "创作副本")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1 until newVersion && newVersion in 22..30) { "创作数据库缺少对应迁移" }
+        check(oldVersion in 1 until newVersion && newVersion in 22..33) { "创作数据库缺少对应迁移" }
         if (oldVersion < 2) migrateDirectory(db)
         if (oldVersion < 3) {
             // 保留原普通草稿，已有副本升级时以普通输入打开。
@@ -141,7 +159,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         }
         if (oldVersion < 7) createCharacterInteractions(db)
         if (oldVersion < 8) retireDefaultCharacterMemory(db)
-        if (oldVersion < 9) createMemoryRules(db)
+        if (oldVersion < 9) createRetiredMemoryRules(db)
         else if (oldVersion < 10) migrateKeywordRules(db)
         if (oldVersion < 11) StateStore.create(db)
         if (oldVersion < 12) {
@@ -180,6 +198,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if (newVersion >= 28 && oldVersion < 28) db.execSQL("ALTER TABLE copies ADD COLUMN player_role TEXT NOT NULL DEFAULT ''")
         if (newVersion >= 29 && oldVersion < 29) createContactDeletionTables(db)
         if (newVersion >= 30 && oldVersion < 30) removeUnusedDefaultWorldScenes(db)
+        if (newVersion >= 31 && oldVersion < 31) createOverviewReset(db)
+        if (newVersion >= 32 && oldVersion < 32) HistoryState.create(db)
+        if (newVersion >= 33 && oldVersion < 33) GeneratedState.create(db)
     }
 
     // 使用自增消息编号而非时间。撤回、重启或切换会话都不会让旧记录重新进入新周期。
@@ -222,6 +243,49 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         check(db.update("copies", values("auto_overview" to if (enabled) 1 else 0), "id=?", arrayOf(copy)) == 1)
     }
 
+    suspend fun overviewReset()=read { it.overviewReset() }
+    suspend fun clearAllOverviews() {
+        write { db -> db.transaction {
+            // Global cutoffs: never reconstruct data already present when the author cleared.
+            execSQL("""UPDATE overview_reset SET version=version+1,
+                message_floor=MAX(message_floor,COALESCE((SELECT MAX(id) FROM messages),0)),
+                plot_floor=MAX(plot_floor,COALESCE((SELECT MAX(seq) FROM plot_turn),0)) WHERE singleton=1""")
+            execSQL("INSERT OR IGNORE INTO plot_revision(copy_id,revision,unsafe_legacy) SELECT id,0,1 FROM copies")
+            execSQL("UPDATE plot_revision SET revision=revision+1,unsafe_legacy=1")
+            delete("plot_step",null,null)
+            delete("plot_attempt",null,null)
+            delete("creative_story_memory",null,null)
+            delete("creative_story_used",null,null)
+            update("threads",values("summary" to "","through" to 0,"attempted" to 0),null,null)
+            update("plot_reference",values("source_label" to "","full_text" to "","early_text" to ""),null,null)
+            // A reference combines generated summary + raw quoted excerpts. Remove only the former.
+            for((id,source,pos,snippet) in queryList("SELECT thread_id,source_id,position,snippet FROM reply_references WHERE snippet LIKE '早期摘要：%'"){
+                RefSummary(getString(0),getString(1),getInt(2),getString(3))
+            }) {
+                val mark=snippet.indexOf("\n上一章结尾：")
+                if(mark>=0) update("reply_references",values("snippet" to snippet.substring(mark+1)),
+                    "thread_id=? AND source_id=? AND position=?",arrayOf(id,source,pos.toString()))
+                else delete("reply_references","thread_id=? AND source_id=? AND position=?",arrayOf(id,source,pos.toString()))
+            }
+            // Historical scene summary snapshots are metadata. Preserve all other JSON fields.
+            val sceneRows=queryList("SELECT copy_id,tick FROM scene_events WHERE turn LIKE '%\"plotReference\"%'"){
+                getString(0) to getLong(1)
+            }
+            for((copy,tick) in sceneRows) {
+                val args=arrayOf(copy,tick.toString())
+                val turn=queryList("SELECT turn FROM scene_events WHERE copy_id=? AND tick=?",args){getString(0)}.single()
+                val obj=org.json.JSONObject(turn)
+                if(obj.has("plotReference")) {
+                    obj.put("plotReference","")
+                    update("scene_events",values("turn" to obj.toString()),"copy_id=? AND tick=?",args)
+                }
+            }
+        } }
+        plotThresholdNotices.pending.value=emptyList()
+        overviewChanges.value=overviewChanges.value+1
+    }
+    private data class RefSummary(val id:String,val source:String,val pos:Int,val snippet:String)
+
     suspend fun contactRevision(copy: String) = read { db -> db.contactDeletionRevision(copy) }
 
     suspend fun oneLineDraft(copy: String, scope: String): StoryDraft? = read { db ->
@@ -237,8 +301,10 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.transaction {
             if (source.usesContactEvidence && source.contactRevision != contactDeletionRevision(copy))
                 throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
+            val encoded=encodeStory(story)
+            com.example.ourworld.core.data.requireChatStorage(encoded)
             execSQL("INSERT OR REPLACE INTO continuation_drafts(copy_id,scope,payload) VALUES(?,?,?)",
-                arrayOf(copy, scope, encodeStory(story)))
+                arrayOf(copy, scope, encoded))
         }
     }
 
@@ -265,6 +331,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             }.singleOrNull()
             if (source.usesContactEvidence && source.contactRevision != contactDeletionRevision(copy))
                 throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
+            if(source.overviewVersion!=overviewReset().version) throw StoryIssue("剧情概要已清空；续写预览仍保留。")
             if (payload == null || decodeStory(payload) != story || tail(copy, source.thread) != source.tailId)
                 throw StoryIssue("会话已经变化，未写入；续写预览仍保留。")
             val id = source.thread ?: UUID.randomUUID().toString().also { newId ->
@@ -321,7 +388,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     private fun migrateKeywordRules(db: SQLiteDatabase) {
         // 旧规则延续整句匹配，关键词规则使用单独的索引。
         db.execSQL("ALTER TABLE creative_memory_rules RENAME TO creative_memory_rules_v9")
-        createMemoryRules(db)
+        createRetiredMemoryRules(db)
         db.execSQL(
             """INSERT INTO creative_memory_rules(id,copy_id,character_id,trigger_text,operation,topic,result,enabled)
                SELECT id,copy_id,character_id,trigger_text,operation,topic,result,enabled FROM creative_memory_rules_v9 ORDER BY rowid""",
@@ -329,8 +396,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.execSQL("DROP TABLE creative_memory_rules_v9")
     }
 
-    private fun createMemoryRules(db: SQLiteDatabase) {
-        // 规则归属副本和目标角色。删除目标角色或副本时同步清理。
+    private fun createRetiredMemoryRules(db: SQLiteDatabase) {
+        // 仅供历史 v8/v9 迁移兼容；已停用的规则不再读取或修改，新数据库不创建此表。
         db.execSQL(
             """CREATE TABLE creative_memory_rules(
                 id TEXT PRIMARY KEY,
@@ -470,7 +537,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     // Chapter-scoped copies do not change the standalone writing desk's selected copy.
-    suspend fun createChapterCopy(name: String, recall: Boolean = true) = write { db -> insertCopy(db, name, recall) }
+    suspend fun createChapterCopy(name: String, recall: Boolean = false) = write { db -> insertCopy(db, name, recall) }
 
     suspend fun createAndSelect(name: String, recall: Boolean) = write { db ->
         db.transaction {
@@ -539,7 +606,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.queryList(
             "$CHARACTER_WITH_INTERACTION WHERE c.copy_id=? ORDER BY c.rowid",
             arrayOf(copy),
-            Cursor::creativeCharacter,
+            { creativeCharacter(db) },
         )
     }
 
@@ -556,10 +623,11 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                    ORDER BY src.story_order DESC,ci.reply_id DESC LIMIT 1)
                $CHARACTER_INTERACTION_MESSAGES WHERE c.copy_id=? ORDER BY c.rowid""",
             arrayOf(thread.orEmpty(), if (recall) "1" else "0", thread.orEmpty(), copy),
-        ) { creativeCharacter().copy(memory = CreativeCharacterMemory()) }
+        ) { creativeCharacter(db).copy(memory = CreativeCharacterMemory()) }
     }
 
     suspend fun saveCharacter(copy: String, id: String?, name: String, profile: String): CreativeCharacter? = write { db ->
+        requireCharacterProfileFits(profile, name)
         val data = values("name" to name, "profile" to profile)
         if (id == null) {
             val newId = UUID.randomUUID().toString()
@@ -571,7 +639,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             db.queryList(
                 "$CHARACTER_WITH_INTERACTION WHERE c.copy_id=? AND c.id=?",
                 arrayOf(copy, id),
-                Cursor::creativeCharacter,
+                { creativeCharacter(db) },
             ).firstOrNull()
         } else {
             null
@@ -579,52 +647,6 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun memoryFrame(copy: String) = read { db -> readMemoryFrame(db, copy) }
-
-    suspend fun memoryRules(copy: String) = read { db ->
-        db.queryList("$MEMORY_RULE_SELECT WHERE r.copy_id=? ORDER BY r.rowid", arrayOf(copy)) { memoryRule() }
-    }
-
-    suspend fun activeMemoryRule(copy: String, trigger: String) = read { db ->
-        db.queryList(
-            "$MEMORY_RULE_SELECT WHERE r.copy_id=? AND r.trigger_text=? AND r.match_type='Exact' AND r.enabled=1",
-            arrayOf(copy, trigger),
-        ) { memoryRule() }.singleOrNull()
-    }
-
-    suspend fun activeWardrobeKeywords(copy: String) = read { db ->
-        db.queryList(
-            "$MEMORY_RULE_SELECT WHERE r.copy_id=? AND r.match_type='Keywords' AND r.enabled=1 ORDER BY r.rowid",
-            arrayOf(copy),
-        ) { memoryRule() }
-    }
-
-    suspend fun saveMemoryRule(copy: String, rule: CreativeMemoryRule) = write { db ->
-        db.transaction {
-            val ownsCharacter = queryList(
-                "SELECT id FROM creative_characters WHERE copy_id=? AND id=?", arrayOf(copy, rule.characterId),
-            ) { getString(0) }.isNotEmpty()
-            if (!ownsCharacter) return@transaction null
-            val data = values(
-                "character_id" to rule.characterId, "trigger_text" to rule.trigger, "operation" to rule.operation.name,
-                "topic" to rule.topic, "result" to rule.value, "enabled" to if (rule.enabled) 1 else 0,
-                "match_type" to rule.match.name, "clothing_words" to rule.clothingWords,
-            )
-            if (rule.id.isBlank()) {
-                val id = UUID.randomUUID().toString()
-                data.put("id", id)
-                data.put("copy_id", copy)
-                insertOrThrow("creative_memory_rules", null, data)
-                rule.copy(id = id)
-            } else {
-                rule.takeIf { update("creative_memory_rules", data, "copy_id=? AND id=?", arrayOf(copy, rule.id)) == 1 }
-            }
-        }
-    }
-
-    suspend fun deleteMemoryRule(copy: String, id: String) = write { db ->
-        db.delete("creative_memory_rules", "copy_id=? AND id=?", arrayOf(copy, id))
-        Unit
-    }
 
     private fun readMemoryFrame(db: SQLiteDatabase, copy: String): List<CharacterMemoryField> =
         db.queryList(
@@ -662,10 +684,12 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.transaction {
             if (readStateEnabled(this, copy) == enabled) return@transaction
             val args = arrayOf(copy)
+            delete("creative_generated_state_attempts","copy_id=?",args)
             // 只清理动态档案和回放缓存，正文、规则、剧情概要及角色设定不变。
             if (!enabled || resetPrevious) {
                 val roles = "character_id IN (SELECT id FROM creative_characters WHERE copy_id=?)"
                 val replies = "reply_id IN (SELECT m.id FROM messages m JOIN threads t ON m.thread_id=t.id WHERE t.copy_id=?)"
+                delete("creative_history_state_batch", "copy_id=?", args)
                 delete("creative_story_state", "copy_id=?", args)
                 delete("creative_scene_states", "copy_id=?", args)
                 delete("creative_character_states", roles, args)
@@ -691,6 +715,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     suspend fun saveStateSchema(copy: String, original: StateSchema, next: StateSchema) = write { db ->
         db.transaction {
             if (!readStateEnabled(this, copy)) return@transaction "请先开启高级记忆"
+            if(hasGeneratedAttempt(copy)) return@transaction "请先等待或停止正在生成的角色状态"
             val current = readState(this, copy)
             when {
                 current.schema != original -> "框架已更新，请重新打开后编辑"
@@ -705,18 +730,28 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     ) = write { db ->
         db.transaction {
             if (!manual && !readStateEnabled(this, copy)) return@transaction "请先开启自动角色记忆"
+            if(hasGeneratedAttempt(copy)) return@transaction "请先等待或停止正在生成的角色状态"
             val latest = newestThread(this, copy)
             // 首轮还未生成时暂存，避免手动校正串到其他章节。
             val problem = CreativeStoryState.problem(readStoryState(this, copy, thread, recall), proposed)
                 ?: if (thread != null && thread == latest) writeLiveState(this, copy, proposed).first else null
-            if (problem == null) CreativeStoryState.record(this, copy, thread, null, proposed, pending = thread == null)
+            if (problem == null) {
+                val anchor=thread?.let{ source->queryList("""SELECT MAX(id) FROM messages
+                    WHERE thread_id=? AND role='assistant' AND complete=1""",arrayOf(source)){
+                    if(isNull(0)) null else getLong(0)
+                }.single()}
+                CreativeStoryState.record(this, copy, thread, null, proposed,pending=thread==null,
+                    historyAnchor=anchor)
+            }
             problem
         }
     }
 
-    private fun SQLiteDatabase.attachPending(copy: String, thread: String) {
-        update("creative_story_state", values("thread_id" to thread, "pending" to 0),
-            "copy_id=? AND pending=1", arrayOf(copy))
+    private fun SQLiteDatabase.attachPending(copy:String,thread:String,attempt:String?=null) {
+        update("creative_story_state",values("thread_id" to thread,"pending" to 0),
+            "copy_id=? AND pending=1 AND snapshot_attempt IS NULL",arrayOf(copy))
+        if(attempt!=null)update("creative_story_state",values("thread_id" to thread,"pending" to 0),
+            "copy_id=? AND pending=1 AND snapshot_attempt=?",arrayOf(copy,attempt))
     }
 
     private fun readState(db: SQLiteDatabase, copy: String) = StateStore.read(db, copy, readMemoryFrame(db, copy))
@@ -752,7 +787,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             body.lineSequence().filter { line ->
                 line.contains(role.name + "：") || line.contains(role.name + ":") ||
                     line.contains(role.name + "说") || line.contains(role.name + "回答")
-            }.firstOrNull()?.let { fitCreativeText(it, 190, keepEnd = true) }
+            }.firstOrNull()
         }.take(5).asReversed()
     }
 
@@ -793,25 +828,32 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
 
     suspend fun storyChapters(copy: String) = read { db -> storyChapters(db, copy) }
 
-    private fun storyChapters(db: SQLiteDatabase, copy: String): List<StoryChapter> =
-        db.queryList(
+    private fun storyChapters(db: SQLiteDatabase, copy: String): List<StoryChapter> {
+        val reset=db.overviewReset()
+        return db.queryList(
             """SELECT t.id,t.title,COALESCE(($LATEST_STORY_TURN),0),
                       COALESCE(s.through,0),COALESCE(s.overview,''),COALESCE(s.total_key,''),
                       COALESCE(s.total,''),COALESCE(s.failure,''),
-                      (SELECT COUNT(*) FROM messages a WHERE a.thread_id=t.id AND a.role='assistant' AND a.complete=1),
-                      (SELECT COUNT(*) FROM messages a WHERE a.thread_id=t.id AND a.role='assistant' AND a.complete=1 AND a.id<=s.through),
+                      (SELECT COUNT(*) FROM messages a WHERE a.thread_id=t.id AND a.role='assistant' AND a.complete=1 AND a.id>${reset.messageFloor}),
+                      (SELECT COUNT(*) FROM messages a WHERE a.thread_id=t.id AND a.role='assistant' AND a.complete=1 AND a.id<=s.through AND a.id>${reset.messageFloor}),
                       (SELECT COUNT(*) FROM messages a WHERE a.thread_id=t.id AND a.role='assistant' AND a.complete=0)
                FROM threads t LEFT JOIN creative_story_memory s ON s.thread_id=t.id
                WHERE t.copy_id=? ORDER BY t.story_order""", arrayOf(copy),
-        ) { StoryChapter(AiThread(getString(0), getString(1)), getLong(2), getLong(3), getString(4), getString(5),
-            getString(6), getString(7), getInt(8), getInt(9), getInt(10)) }
+        ) { StoryChapter(AiThread(getString(0), getString(1)), getLong(2), getLong(3), normalizePlotSummary(getString(4)), getString(5),
+            normalizePlotSummary(getString(6)), getString(7), getInt(8), getInt(9), getInt(10),reset) }
+    }
 
     /** Only the latest version-valid saved whole-plot overview. This is read-only. */
     internal fun mainlineContext(db:SQLiteDatabase,copy:String):String=mainlineContext(db,copy,null)
+    internal fun mainlineContextForModel(db:SQLiteDatabase,copy:String):String =
+        if(db.queryList("SELECT auto_overview FROM copies WHERE id=?",arrayOf(copy)){getInt(0)!=0}.singleOrNull()==true)
+            mainlineContext(db,copy,null) else ""
+
     private fun mainlineContext(db: SQLiteDatabase, copy: String, known:PlotVersion?): String {
         if (db.version >= 23) {
             val plot=known ?: db.plotVersion(copy)
-            if (plot.through>0) return if(plot.current) plot.total else "已保存至上次整理进度（有新剧情待合并）：\n"+plot.total
+            if (plot.total.isNotBlank()) return if(plot.current) plot.total else "已保存至上次整理进度（有新剧情待合并）：\n"+plot.total
+            if(plot.floor>0) return ""
             // Historical whole-plot headers exist on v22. Only use their own validated chapter chain;
             // after a destructive edit, an earlier saved result must never resurrect removed evidence.
             if(db.queryList("SELECT unsafe_legacy FROM plot_revision WHERE copy_id=?",arrayOf(copy)){getInt(0)!=0}.firstOrNull()==true) return ""
@@ -822,53 +864,45 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun storyTranscript(copy: String, thread: String, after: Long, through: Long, budget: Int) = read { db ->
-        // 每轮至少有正文标签。按它的最低成本限制游标预读，真正的分批由文字预算决定。
-        val minimumTurnCost = estimateCreativeTokens("正文\n\n")
-        val candidateCount = budget / minimumTurnCost + 1
-        db.rawQuery(
-            """SELECT a.id,q.body,a.body FROM threads t JOIN messages a ON a.thread_id=t.id
-               LEFT JOIN messages q ON q.id=(SELECT MAX(m.id) FROM messages m WHERE m.thread_id=t.id
-                   AND m.role='user' AND m.id<a.id)
+        // Keep batching by complete turn and the same thread/copy/cutoff. Separate row reads
+        // avoid putting two potentially large SQLite text values in a single CursorWindow record.
+        val ids=db.queryList(
+            """SELECT a.id,(SELECT MAX(m.id) FROM messages m WHERE m.thread_id=t.id
+                   AND m.role='user' AND m.id<a.id) FROM threads t JOIN messages a ON a.thread_id=t.id
                WHERE t.copy_id=? AND t.id=? AND a.id>? AND a.id<=? AND a.role='assistant' AND a.complete=1
-               ORDER BY a.id LIMIT ?""", arrayOf(copy, thread, after.toString(), through.toString(), candidateCount.toString()),
-        ).use { cursor ->
-            val transcript = StringBuilder()
-            var remaining = budget
-            var lastAnswer = after
-            // 输入和对应正文整轮纳入，概要保存成功后才推进到这一批的末轮。
-            while (remaining >= minimumTurnCost && cursor.moveToNext()) {
-                val turn = buildString {
-                    cursor.getString(1)?.let { appendLine("用户").appendLine(memoryEvidence(it, 660)) }
-                    appendLine("正文").appendLine(memoryEvidence(cursor.getString(2), 660))
+               ORDER BY a.id LIMIT 6""",arrayOf(copy,thread,after.toString(),through.toString())
+        ){ getLong(0) to (if(isNull(1))null else getLong(1)) }
+        if(ids.isEmpty())null else {
+            fun body(id:Long)=db.queryList("SELECT body FROM messages WHERE id=? AND thread_id=?",arrayOf(id.toString(),thread)){getString(0)}.singleOrNull()
+            val transcript=buildString {
+                for((answer,question) in ids) {
+                    question?.let(::body)?.let { appendLine("用户").appendLine(it) }
+                    appendLine("正文").appendLine(requireNotNull(body(answer)))
                 }
-                val cost = estimateCreativeTokens(turn)
-                if (cost > remaining) break
-                transcript.append(turn)
-                lastAnswer = cursor.getLong(0)
-                remaining -= cost
             }
-            if (lastAnswer > after) StoryTranscriptBatch(lastAnswer, transcript.toString()) else null
+            StoryTranscriptBatch(ids.last().first,transcript)
         }
     }
 
-    suspend fun saveStoryOverview(copy: String, thread: String, expected: Long, through: Long, text: String) =
-        saveStoryMemory(copy, thread, expected, values("through" to through, "overview" to text, "failure" to ""))
+    suspend fun saveStoryOverview(copy: String, thread: String, expected: Long, through: Long, text: String, resetVersion:Long=0) =
+        saveStoryMemory(copy, thread, expected, resetVersion, values("through" to through, "overview" to normalizePlotSummary(text), "failure" to ""))
 
-    suspend fun saveStoryTotal(copy: String, thread: String, expected: Long, version: String, text: String) =
-        saveStoryMemory(copy, thread, expected, values("total_key" to version, "total" to text, "failure" to ""))
+    suspend fun saveStoryTotal(copy: String, thread: String, expected: Long, version: String, text: String, resetVersion:Long=0) =
+        saveStoryMemory(copy, thread, expected, resetVersion, values("total_key" to version, "total" to normalizePlotSummary(text), "failure" to ""))
 
-    private suspend fun saveStoryMemory(copy: String, thread: String, expected: Long, edits: ContentValues) = write { db ->
+    private suspend fun saveStoryMemory(copy: String, thread: String, expected: Long, resetVersion:Long, edits: ContentValues) = write { db ->
         db.transaction {
             val current = queryList("SELECT ($LATEST_STORY_TURN) FROM threads t WHERE t.copy_id=? AND t.id=?",
                 arrayOf(copy, thread)) { getLong(0) }.singleOrNull()
-            if (current != expected) return@transaction false
+            if (current != expected || overviewReset().version!=resetVersion ||
+                queryList("SELECT auto_overview FROM copies WHERE id=?",arrayOf(copy)){getInt(0)!=0}.singleOrNull()!=true) return@transaction false
             insertWithOnConflict("creative_story_memory", null, values("thread_id" to thread), SQLiteDatabase.CONFLICT_IGNORE)
             update("creative_story_memory", edits, "thread_id=?", arrayOf(thread)) == 1
         }
     }
 
-    suspend fun saveStoryFailure(copy: String, thread: String, expected: Long, message: String) =
-        saveStoryMemory(copy, thread, expected, values("failure" to message))
+    suspend fun saveStoryFailure(copy: String, thread: String, expected: Long, message: String, resetVersion:Long=0) =
+        saveStoryMemory(copy, thread, expected, resetVersion, values("failure" to message))
 
     suspend fun usedPlot(copy:String,thread:String) = read { it.readUsedPlot(copy,thread) }
 
@@ -914,6 +948,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             }
             val cutoff = target.toString()
             // 删除本会话后缀会同步清掉绑定在消息上的状态变化和互动。按剩下的剧情刷新状态镜像。
+            delete("creative_generated_state_attempts","copy_id=?",arrayOf(copy))
+            HistoryState.invalidate(this,copy,thread,target)
             delete("messages", "thread_id=? AND id>=?", arrayOf(thread, cutoff))
             val current = readStoryState(this, copy, newestThread(this, copy), recall)
             val mirror = StateCommit(current.schema, current.owners.map { StateWrite(it, it.snapshot.json) })
@@ -938,7 +974,15 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
 
     suspend fun removeThread(copy: String, thread: String) = write { db ->
         db.transaction {
+            delete("creative_generated_state_attempts","copy_id=?",arrayOf(copy))
+            HistoryState.invalidate(this,copy,thread)
             delete("threads", "copy_id=? AND id=?", arrayOf(copy, thread))
+            val recall=queryList("SELECT recall FROM copies WHERE id=?",arrayOf(copy)){getInt(0)!=0}.singleOrNull()
+            if(recall!=null){
+                val current=readStoryState(this,copy,newestThread(this,copy),recall)
+                val mirror=StateCommit(current.schema,current.owners.map{StateWrite(it,it.snapshot.json)})
+                writeLiveState(this,copy,mirror).first?.let{throw ApiError(409,it)}
+            }
             update(
                 "copies", values("editor_thread" to null, "draft" to "", "scene_draft" to "", "dialogue_draft" to ""),
                 "id=? AND editor_thread=?", arrayOf(copy, thread),
@@ -958,7 +1002,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     suspend fun recent(copy: String, thread: String, through: Long) = read { db ->
         db.queryList(
             """SELECT m.id,m.role,m.body,m.complete,m.input_split FROM messages m JOIN threads t ON t.id=m.thread_id
-               WHERE t.copy_id=? AND t.id=? AND m.id>? AND $COMPLETE_TURN ORDER BY m.id DESC LIMIT 481""",
+               WHERE t.copy_id=? AND t.id=? AND m.id>? AND $COMPLETE_TURN ORDER BY m.id DESC""",
             arrayOf(copy, thread, through.toString()),
         ) { creativeMessage().copy(splitInput = !isNull(4) && getInt(4) == 1) }.asReversed()
     }
@@ -971,12 +1015,13 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         )
     }
 
-    suspend fun saveCheckpoint(copy: String, thread: String, checkpoint: CreativeCheckpoint) = write { db ->
-        db.update(
-            "threads", values("summary" to checkpoint.text, "through" to checkpoint.through, "attempted" to checkpoint.attempted),
-            "copy_id=? AND id=?", arrayOf(copy, thread),
-        )
-        Unit
+    suspend fun saveCheckpoint(copy: String, thread: String, checkpoint: CreativeCheckpoint, resetVersion:Long=0) = write { db ->
+        db.transaction {
+            if(overviewReset().version!=resetVersion) return@transaction
+            if(queryList("SELECT auto_overview FROM copies WHERE id=?",arrayOf(copy)){getInt(0)!=0}.singleOrNull()!=true) return@transaction
+            update("threads", values("summary" to checkpoint.text, "through" to checkpoint.through, "attempted" to checkpoint.attempted),
+                "copy_id=? AND id=?", arrayOf(copy, thread))
+        }
     }
 
     suspend fun chapterEnding(copy: String, thread: String) = read { db ->
@@ -1024,11 +1069,139 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         }
     }
 
+    // Both model stages use the same authorized snapshot, without holding a database lock during inference.
+    private fun SQLiteDatabase.currentPlanContext(copy: String, guard: StatePlanGuard): Boolean {
+        val options = queryList("SELECT recall,auto_overview FROM copies WHERE id=?",arrayOf(copy)) {
+            (getInt(0)!=0) to (getInt(1)!=0)
+        }.singleOrNull()
+        return options == (guard.recall to guard.summariesEnabled) && activeCycle(this,copy)==guard.cycle &&
+            activeCreativeCopy()?.id==guard.selectedCopy &&
+            overviewReset().version==guard.overviewVersion && contactDeletionRevision(copy)==guard.contactRevision
+    }
+
+    private fun SQLiteDatabase.requirePlanCurrent(copy: String, thread: String?, guard: StatePlanGuard) {
+        if (!currentPlanContext(copy,guard) || tail(copy,thread)!=guard.tail ||
+            readStoryState(this,copy,thread,guard.recall)!=guard.baseline)
+            throw ApiError(409,"角色状态、会话或记忆设定已变化，请重新发送。")
+    }
+
+    suspend fun ensurePlanCurrent(copy: String, thread: String?, guard: StatePlanGuard) = read { db ->
+        db.transaction { requirePlanCurrent(copy,thread,guard) }
+    }
+
+    private fun SQLiteDatabase.hasGeneratedAttempt(copy:String):Boolean =
+        queryList("SELECT id FROM creative_generated_state_attempts WHERE copy_id=?",arrayOf(copy)){getString(0)}.isNotEmpty()
+
+    /** Only completed, authorized story and actual saved role settings; never the current draft. */
+    private fun SQLiteDatabase.generatedWork(copy:String,thread:String?,guard:StatePlanGuard):GeneratedStateWork {
+        val boundary=queryList("SELECT memory_after FROM copies WHERE id=?",arrayOf(copy)){
+            if(isNull(0)) null else getLong(0)
+        }.single()
+        val roles=queryList("SELECT name,profile FROM creative_characters WHERE copy_id=? ORDER BY rowid",arrayOf(copy)){
+            JSONObject().put("target","角色:"+getString(0)).put("name",getString(0)).put("profile",getString(1))
+        }
+        val rows=queryList("""SELECT t.id,t.title,m.id,m.role,m.body,m.complete,m.input_split
+            FROM threads t JOIN messages m ON m.thread_id=t.id
+            WHERE t.copy_id=? AND (t.id=? OR (?='1' AND t.story_order<COALESCE(
+                (SELECT story_order FROM threads WHERE copy_id=t.copy_id AND id=?),9223372036854775807)))
+            AND m.id>CAST(? AS INTEGER) ORDER BY t.story_order,m.id""",
+            arrayOf(copy,thread.orEmpty(),if(guard.recall)"1" else "0",thread.orEmpty(),(boundary?:0L).toString())){
+            Triple(getString(0),getString(1),CreativeMessage(getLong(2),getString(3),getString(4),getInt(5)!=0,
+                if(isNull(6)) isSplitCreativeMessage(getString(4)) else getInt(6)!=0))
+        }
+        val turns=rows.groupBy{it.first}.values.flatMap{chapter->
+            creativeTurns(chapter.map{it.third}).mapNotNull{(user,body)->
+                val clean=QuickNarrativeOutput(legacy=true).let{it.accept(body.text)+it.finish()}
+                if(clean.isBlank()) null else {
+                    val input=if(user.splitInput)restoreCreativeInput(user.text) else CreativeInput(scene=user.text)
+                    JSONObject().put("chapter",chapter.first().second).put("replyId",body.id)
+                        .put("userScene",input.scene).put("userSpeech",input.dialogue).put("assistantReply",clean)
+                }
+            }
+        }
+        val payload=JSONObject().put("roles",JSONArray(roles))
+        val world=queryList("SELECT prompt FROM copies WHERE id=?",arrayOf(copy)){getString(0)}.single()
+        if(world.isNotBlank())payload.put("world",world)
+        payload.put("completedTurns",JSONArray(turns))
+        val basis=payload.toString()
+        if(guard.summariesEnabled && boundary==null){
+            val chapters=storyChapters(this,copy)
+            val summaries=linkedSetOf<String>()
+            if(guard.recall){
+                val atLatest=thread==null || chapters.lastOrNull()?.thread?.id==thread
+                val plot=plotVersion(copy)
+                val full=if(atLatest)mainlineContext(this,copy,plot)
+                    else latestSavedFullOverview(chapters.takeWhile{it.thread.id!=thread})
+                if(full.isNotBlank())summaries.add(full)
+            }
+            chapters.singleOrNull{it.thread.id==thread && it.overviewCurrent}?.overview
+                ?.takeIf(String::isNotBlank)?.let(summaries::add)
+            if(thread!=null)queryList("""SELECT t.summary,t.through,t.attempted,
+                EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.id=t.through AND m.role='assistant' AND $CONFIRMED_TURN)
+                FROM threads t WHERE t.copy_id=? AND t.id=?""",arrayOf(copy,thread)){
+                CreativeCheckpoint(getString(0),getLong(1),getLong(2)).validated(getInt(3)!=0).text
+            }.singleOrNull()?.takeIf(String::isNotBlank)?.let(summaries::add)
+            if(summaries.isNotEmpty())payload.put("overviews",JSONArray(summaries.toList()))
+        }
+        return GeneratedStateWork(guard.baseline,payload.toString(),basis)
+    }
+
+    suspend fun prepareGeneratedState(copy:String,thread:String?,guard:StatePlanGuard)=read{db->
+        db.transaction {
+            requirePlanCurrent(copy,thread,guard)
+            if(hasGeneratedAttempt(copy))throw ApiError(409,"请先等待或停止正在生成的角色状态")
+            generatedWork(copy,thread,guard)
+        }
+    }
+
+    suspend fun stageGeneratedState(copy:String,thread:String?,guard:StatePlanGuard,
+        work:GeneratedStateWork,changes:List<StatePlanChange>):GeneratedStateAttempt=write{db->
+        db.transaction {
+            requirePlanCurrent(copy,thread,guard)
+            if(hasGeneratedAttempt(copy) || generatedWork(copy,thread,guard)!=work)
+                throw ApiError(409,"角色设定、已完成剧情或记忆设定已变化，请重新发送。")
+            val commit=prepareCurrentStateCommit(guard.baseline,changes)
+            commit.problem?.let{throw ApiError(422,"角色状态生成未通过校验（$it），本轮尚未发送正文；输入已保留。")}
+            val id=UUID.randomUUID().toString()
+            insertOrThrow("creative_generated_state_attempts",null,values("id" to id,"copy_id" to copy,"thread_id" to thread))
+            CreativeStoryState.record(this,copy,thread,null,commit,pending=thread==null,snapshotAttempt=id)
+            // Actual persisted field deltas, scoped to this editing thread, are the
+            // exact snapshot that phase two will use. No live mirror yet.
+            val actual=readStoryState(this,copy,thread,guard.recall)
+            GeneratedStateAttempt(id,guard.copy(baseline=actual),commit.writes.size,work.basis)
+        }
+    }
+
+    private fun SQLiteDatabase.generatedAttemptCurrent(copy:String,attempt:GeneratedStateAttempt,thread:String?,input:Long?=null):Boolean =
+        queryList("""SELECT thread_id,input_id FROM creative_generated_state_attempts WHERE copy_id=? AND id=?""",
+            arrayOf(copy,attempt.id)){getString(0) to if(isNull(1))null else getLong(1)}
+            .singleOrNull()==(thread to input)
+
+    suspend fun ensureGeneratedState(copy:String,thread:String?,attempt:GeneratedStateAttempt)=read{db->
+        db.transaction {
+            requirePlanCurrent(copy,thread,attempt.guard)
+            if(!generatedAttemptCurrent(copy,attempt,thread) || generatedWork(copy,thread,attempt.guard).basis!=attempt.basis)
+                throw ApiError(409,"角色状态或其剧情资料已变化，请重新发送。")
+        }
+    }
+
+    suspend fun abandonGeneratedState(copy:String,id:String)=write{db->
+        db.delete("creative_generated_state_attempts","copy_id=? AND id=?",arrayOf(copy,id));Unit
+    }
+
     suspend fun startReply(
         copy: String, existing: String?, question: String, split: Boolean, references: List<CreativeReference>,
-        story: StoryMemoryUse?, keepDraft: Boolean, earlyOverview:String = "",
+        story: StoryMemoryUse?, keepDraft: Boolean, earlyOverview:String = "", resetVersion:Long?=null,
+        planning: StatePlanGuard? = null,
+        generated:GeneratedStateAttempt?=null,
     ) = write { db ->
         db.transaction {
+            planning?.let { requirePlanCurrent(copy,existing,it) }
+            generated?.let {
+                requirePlanCurrent(copy,existing,it.guard)
+                if(!generatedAttemptCurrent(copy,it,existing) || generatedWork(copy,existing,it.guard).basis!=it.basis)
+                    throw ApiError(409,"角色状态或其剧情资料已变化，请重新发送。")
+            }
             val id = existing ?: UUID.randomUUID().toString()
             if (existing == null) {
                 // 新编号与首条消息一起提交，续写、改名和删除都不会消耗编号。
@@ -1043,8 +1216,14 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 )
                 update("copies", values("next_thread_number" to number + 1), "id=?", arrayOf(copy))
             }
-            if (existing == null) attachPending(copy, id)
+            if (existing == null) attachPending(copy,id,generated?.id)
+            if(resetVersion!=null && overviewReset().version!=resetVersion)
+                throw ApiError(409,"剧情概要已清空，请重新发送")
             val inputId = appendMessage(this, copy, id, "user", question, true, inputSplit = split)
+            generated?.let {
+                check(update("creative_generated_state_attempts",values("thread_id" to id,"input_id" to inputId),
+                    "copy_id=? AND id=?",arrayOf(copy,it.id))==1)
+            }
             insertOrThrow("plot_reference",null,values("input_id" to inputId,
                 "source_label" to if(story==null) "" else if(story.through.id.startsWith("shared:")) "同副本全文概要" else "截至「"+story.through.title+"」的前文概要",
                 "full_text" to story?.text.orEmpty(),"early_text" to earlyOverview))
@@ -1085,6 +1264,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         state: StateCommit?,
         recall: Boolean,
         expectedCycle: Long? = null,
+        planning: StatePlanGuard? = null,
+        generated:GeneratedStateAttempt?=null,
     ) = write { db ->
         db.transaction {
             // 同一条用户消息的完成事件只能提交一次。回复和整批状态在同一事务内保存。
@@ -1096,6 +1277,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             val effectiveState = state?.takeIf { tracking }
             var liveWrites = emptyList<StateWrite>()
             val problem = when {
+                planning!=null && (!currentPlanContext(copy,planning) || tail(copy,start.threadId)!=start.inputId) ->
+                    "角色状态、会话或记忆设定在回复期间已变化，未采用状态计划"
                 effectiveState == null -> null
                 !complete -> INTERRUPTED_STORY_REPLY
                 else -> CreativeStoryState.problem(readStoryState(this, copy, start.threadId, recall), effectiveState)
@@ -1106,13 +1289,35 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                         }
                     } else null
             }
+            val canFinalize=generated!=null && complete && tracking && currentPlanContext(copy,generated.guard) &&
+                tail(copy,start.threadId)==start.inputId && generatedAttemptCurrent(copy,generated,start.threadId,start.inputId) &&
+                readStoryState(this,copy,start.threadId,recall)==generated.guard.baseline &&
+                generatedWork(copy,start.threadId,generated.guard).basis==generated.basis
             val confirmed = complete && problem == null
             // 正文是否写完与状态变更是否通过校验分别保存。
             val id = appendMessage(this, copy, start.threadId, "assistant", text, complete)
             val writes = effectiveState?.writes.orEmpty().takeIf { confirmed }.orEmpty()
-            val changed = writes.size
+            var generatedChanged=0
+            if(generated!=null){
+                if(canFinalize){
+                    val sources=JSONObject(generated.basis).getJSONArray("completedTurns")
+                    val replyIds=(0 until sources.length()).map{sources.getJSONObject(it).getLong("replyId")}.toSet()
+                    val batch=if(generated.changed>0)HistoryState.linkGenerated(this,copy,id,replyIds) else null
+                    update("creative_story_state",values("reply_id" to id,"history_anchor" to id,"snapshot_attempt" to null,
+                        "pending" to 0,"history_batch" to batch),
+                        "copy_id=? AND snapshot_attempt=?",arrayOf(copy,generated.id))
+                    generatedChanged=generated.changed
+                }
+                delete("creative_generated_state_attempts","copy_id=? AND id=?",arrayOf(copy,generated.id))
+                if(canFinalize){
+                    val actual=readStoryState(this,copy,newestThread(this,copy),recall)
+                    val mirror=StateCommit(actual.schema,actual.owners.map{StateWrite(it,it.snapshot.json)})
+                    writeLiveState(this,copy,mirror).first?.let{throw ApiError(409,it)}
+                }
+            }
+            val changed = writes.size + generatedChanged
             insertOrThrow("creative_state_turns", null, values("input_id" to start.inputId, "reply_id" to id,
-                "problem" to problem, "changed" to liveWrites.size,
+                "problem" to problem, "changed" to (liveWrites.size+generatedChanged),
                 "undo_schema" to effectiveState?.schema?.encode()?.takeIf { liveWrites.isNotEmpty() }))
             StateStore.recordUndo(this, id, liveWrites)
             if (confirmed && effectiveState != null) CreativeStoryState.record(this, copy, start.threadId, id, effectiveState)
@@ -1120,7 +1325,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 if (tracking) linkInteractions(this, copy, start.inputId, id, participants)
                 recordCreativeNovelTurn(copy, start.inputId, id)
             }
-            CreativeReplySave(id, changed, problem)
+            CreativeReplySave(id,changed,problem ?: if(generated!=null && complete && !canFinalize)
+                "角色状态在正文期间已变化，本轮暂存状态未保存。" else null)
         }
     }
 
@@ -1142,12 +1348,12 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     private suspend fun <T> write(block: (SQLiteDatabase) -> T): T =
         withContext(Dispatchers.IO) { block(writableDatabase) }
 
-    private fun insertCopy(db: SQLiteDatabase, name: String, recall: Boolean = true, selected: Boolean = false): String {
+    private fun insertCopy(db: SQLiteDatabase, name: String, recall: Boolean = false, selected: Boolean = false): String {
         val id = UUID.randomUUID().toString()
         // 已有数据库的旧列默认值可能仍是 1，所有创建入口均显式关闭高级记忆。
         db.insertOrThrow("copies", null, values(
             "id" to id, "name" to name, "recall" to if (recall) 1 else 0,
-            "selected" to if (selected) 1 else 0, "state_enabled" to 0,
+            "selected" to if (selected) 1 else 0, "state_enabled" to 0, "auto_overview" to 0,
         ))
         return id
     }
@@ -1170,13 +1376,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         private const val CONFIRMED_TURN = """$COMPLETE_TURN AND
             NOT EXISTS(SELECT 1 FROM creative_state_turns s WHERE s.problem IS NOT NULL
                 AND (s.input_id=m.id OR s.reply_id=m.id))"""
-        private const val MEMORY_RULE_SELECT =
-            """SELECT r.id,r.character_id,r.trigger_text,r.operation,r.topic,r.result,r.enabled,r.match_type,r.clothing_words
-               FROM creative_memory_rules r JOIN creative_characters c ON c.id=r.character_id AND c.copy_id=r.copy_id"""
         private const val CHARACTER_INTERACTION_COLUMNS =
             """SELECT c.id,c.name,c.profile,c.current_memory,a.id,t.id,t.title,
-                CASE WHEN length(q.body)>600 THEN substr(q.body,1,300)||'…'||substr(q.body,-299) ELSE q.body END,
-                CASE WHEN length(a.body)>800 THEN substr(a.body,1,400)||'…'||substr(a.body,-399) ELSE a.body END
+                q.id,a.id
                FROM creative_characters c"""
         private const val CHARACTER_INTERACTION_MESSAGES =
             """LEFT JOIN messages a ON a.id=i.reply_id
@@ -1214,17 +1416,18 @@ private fun <T> SQLiteDatabase.transaction(block: SQLiteDatabase.() -> T): T {
     }
 }
 
-private fun Cursor.creativeCharacter() = CreativeCharacter(
-    getString(0), getString(1), getString(2), CreativeCharacterMemory.decode(getString(3)),
-    if (isNull(5)) null else CreativeCharacterInteraction(getLong(4), AiThread(getString(5), getString(6)), getString(7), getString(8)),
-)
+private fun Cursor.creativeCharacter(db:SQLiteDatabase):CreativeCharacter {
+    val interaction=if(isNull(5))null else {
+        val thread=AiThread(getString(5),getString(6))
+        fun body(index:Int)=if(isNull(index))"" else db.queryList(
+            "SELECT body FROM messages WHERE id=? AND thread_id=?",arrayOf(getLong(index).toString(),thread.id)
+        ){getString(0)}.singleOrNull().orEmpty()
+        CreativeCharacterInteraction(getLong(4),thread,body(7),body(8))
+    }
+    return CreativeCharacter(getString(0),getString(1),getString(2),CreativeCharacterMemory.decode(getString(3)),interaction)
+}
 
 private fun Cursor.creativeMessage() = CreativeMessage(getLong(0), getString(1), getString(2), getInt(3) != 0)
-
-private fun Cursor.memoryRule() = CreativeMemoryRule(
-    getString(0), getString(1), getString(2), CreativeMemoryOperation.valueOf(getString(3)),
-    getString(4), getString(5), getInt(6) != 0, CreativeRuleMatch.valueOf(getString(7)), getString(8),
-)
 
 internal fun <T> SQLiteDatabase.queryList(sql: String, args: Array<String>? = null, row: Cursor.() -> T): List<T> =
     rawQuery(sql, args).use { cursor ->

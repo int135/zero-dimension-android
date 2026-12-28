@@ -87,31 +87,30 @@ class WorldSplitInputTest {
         }.exceptionOrNull() is ApiError)
     }
 
-    @Test fun combinedLimitRejectsOnceAndAllowsBoundaryWithoutTruncatingInput() = runBlocking {
+    @Test fun longSplitInputSendsAndCommitsEveryCharacterButInvalidFieldsStayRejected() = runBlocking {
         val store = MemoryStore(seed)
         var calls = 0
+        val longSplit = WorldInput("场".repeat(9000)+"场景末尾", "话".repeat(8000)+"对白末尾")
         val repository = WorldRepository(store) {
             object : WorldModel {
                 override val online = false
                 override suspend fun complete(request: WorldRequest): String {
                     ++calls
-                    assertTrue(request.messages.sumOf { estimateCreativeTokens(it.text) } <= 3000)
                     val wire = JSONObject(request.messages.last().text.substringAfterLast("【本轮分栏输入】\n"))
-                    assertEquals(410, wire.getString("scene").length)
-                    assertEquals(390, wire.getString("userSpeech").length)
+                    assertEquals(longSplit.scene, wire.getString("scene"))
+                    assertEquals(longSplit.dialogue, wire.getString("userSpeech"))
                     return """{"replies":[{"name":"林澈","text":"我已准备好了。"}]}"""
                 }
             }
         }
-        for (invalid in listOf(WorldInput(), WorldInput("场".repeat(420), "话".repeat(381)), WorldInput(dialogue = "\u0000填词"))) {
+        for (invalid in listOf(WorldInput(), WorldInput(dialogue = "\u0000填词"))) {
             assertEquals(400, (runCatching { repository.sendSplit(seed.id, invalid) }.exceptionOrNull() as ApiError).status)
         }
         assertEquals(0, calls)
         assertEquals(0, store.commits)
-        val limit = WorldInput("场".repeat(410), "话".repeat(390))
-        repository.sendSplit(seed.id, limit)
+        repository.sendSplit(seed.id, longSplit)
         assertEquals(1, calls)
-        assertEquals(limit, store.world.localTurns.single().splitInput)
+        assertEquals(longSplit, store.world.localTurns.single().splitInput)
         assertEquals(1, store.commits)
     }
 }

@@ -55,6 +55,7 @@ internal fun CreativeMoreMenu(
     onCustomize: () -> Unit,
     onRoles: () -> Unit,
     onStory: () -> Unit,
+    onStateJson: (() -> Unit)? = null,
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     fun select(action: () -> Unit) {
@@ -70,6 +71,9 @@ internal fun CreativeMoreMenu(
                 enabled = canContinue, onLongClick = { select(onCustomize) }) { select(onContinue) }
             CreativeMenuItem("角色设定", R.drawable.ic_setting_role, "creative.roles") { select(onRoles) }
             CreativeMenuItem("剧情概要", R.drawable.ic_plot_summary, "creative.story") { select(onStory) }
+            onStateJson?.let { action ->
+                CreativeMenuItem("查看本轮状态 JSON", R.drawable.ic_state_json, "creative.state-json") { select(action) }
+            }
         }
     }
 }

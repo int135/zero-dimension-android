@@ -202,6 +202,17 @@ internal class WorldController(
         if(!busy && address.copy==copy && active.id==copy && active.mainline!=text)
             book=book.copy(worlds=book.worlds.map { if(it.id==copy) it.copy(mainline=text) else it })
     }
+    // Refresh only the historical derived summary metadata after a global clear.
+    // Keep locally painted conversation location, selection, raw turns and drafts intact.
+    fun refreshPlotReferences(copy:String,persisted:World?) {
+        if(busy || address.copy!=copy || persisted==null) return
+        val references=persisted.turns.associate { it.id to it.plotReference }
+        book=book.copy(worlds=book.worlds.map { world ->
+            if(world.id!=copy)world else world.copy(turns=world.turns.map { turn->
+                if(references.containsKey(turn.id))turn.copy(plotReference=references[turn.id]) else turn
+            })
+        })
+    }
     var book by mutableStateOf(WorldBook())
         private set
     var address by mutableStateOf(WorldAddress())
@@ -447,7 +458,7 @@ internal class WorldController(
     fun send(world: World) {
         if (!ownsComposer(world)) return
         val draft = drafts[world]
-        if (!draft.hasText || draft.length > WORLD_INPUT_LIMIT || world.present.isEmpty()) return
+        if (!draft.hasText || world.present.isEmpty()) return
         val target = world.present.find { it.id == draft.targetId }?.name
         runAction(generating = true) {
             val result = if (draft.scene.isNotBlank()) repository.sendSplit(world.id, draft.input, target, expected = world)

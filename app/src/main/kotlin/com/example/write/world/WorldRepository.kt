@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.core.data.LocalModelClient
 import com.example.ourworld.feature.ai.CreativeStore
+import com.example.ourworld.feature.ai.generateStateJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,6 +33,7 @@ internal class ConfiguredModel(private val client: LocalModelClient) : WorldMode
 
     override suspend fun complete(request: WorldRequest): String {
         if (client.hint() == null) throw ApiError(400, "请先在 AI 配置中导入本机模型或启用 API。")
+        request.generation?.let { return client.generateStateJson(it) }
         val result = StringBuilder()
         var reason = ""
         // LiteGenerator's JSON constraint is specifically the novel stateChanges schema.
@@ -240,14 +242,19 @@ internal class WorldRepository(
     private suspend fun World.generate(text: String, target: String?, continuation: Boolean, splitInput: WorldInput? = null): World {
         val session = activeConversation ?: throw ApiError(409, "请先选择会话。")
         val route = model()
-        val request = request(text, target, route.online, continuation, splitInput) { roles -> store.contactHistory(id, roles) }
-        val packet = request.parseTurn(route.complete(request))
-        val replies = packet.first
-        // 点名限制谁可以发言。场景中明确出现的其他在场角色仍需各自记账。
-        val recall = request.inquiry
-        val states = if (memoryEnabled) trackRoles(present, if (recall) emptyList() else replies,
-            splitInput?.scene.orEmpty(), if (recall) emptyList() else packet.second)
-            else emptyMap()
+        val speakers = validatedSpeakers(text, target, continuation, splitInput)
+        // Apply deltas to this turn's view first. Persist them with the completed
+        // response in the existing compare-and-commit transaction.
+        val states = if (memoryEnabled) {
+            val staged = generateRoleStates(route)
+            currentCoroutineContext().ensureActive()
+            if (store.read().active != this) throw ApiError(409, "会话或角色已更改，请重新发送。")
+            staged
+        } else emptyMap()
+        val request = request(text, target, route.online, continuation, splitInput, states, speakers) {
+            roles -> store.contactHistory(id, roles)
+        }
+        val replies = request.parse(route.complete(request))
         val turn = WorldTurn(UUID.randomUUID().toString(), place, text, replies,
             tick + 1, time, present.map { it.id }, session.id, splitInput, request.plotReference, states, session.memoryCycle)
         return saveConversation(session).copy(tick = turn.tick, turns = turns + turn).refreshMemories()

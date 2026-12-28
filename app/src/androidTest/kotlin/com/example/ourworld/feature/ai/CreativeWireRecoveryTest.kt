@@ -34,7 +34,12 @@ class CreativeWireRecoveryTest {
             override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("wire-test-"+nonce+"-"+name,mode)
         }
         val ctor=CreativeStore::class.java.getDeclaredConstructor(Context::class.java).apply{isAccessible=true}
-        val store=ctor.newInstance(isolated);val copy=runBlocking{store.copies().first()}
+        val store=ctor.newInstance(isolated);val copy=runBlocking{
+            val fresh=store.copies().first()
+            store.updateCopy(fresh.id,fresh.name,true)
+            store.setAutoOverview(fresh.id,true)
+            fresh.copy(recall=true)
+        }
         val chapter=runBlocking{
             val q=store.startReply(copy.id,null,"先看灯塔",false,emptyList(),null,false)
             store.finishReply(copy.id,q,"灯塔亮了。",true,emptySet(),null,true)

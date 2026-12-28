@@ -24,6 +24,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ourworld.feature.ai.CREATIVE_CHARACTER_PROFILE_LIMIT
+import com.example.ourworld.feature.ai.CharacterProfileField
+import com.example.ourworld.feature.ai.characterProfileLength
 import com.example.write.AdaptiveConversationOverlay
 import com.example.write.R
 import com.example.write.SelectedSurfaceOpacity
@@ -396,14 +399,14 @@ private fun EditRolePanel(world: World, ui: WorldController, onNav: (Boolean) ->
     val role = ui.editedRole
     var name by rememberSaveable(role?.id) { mutableStateOf(role?.name.orEmpty()) }
     var persona by rememberSaveable(role?.id) { mutableStateOf(role?.persona.orEmpty()) }
-    WorldPanelForm(ui, onNav, "保存", { ui.saveRole(world, name, persona) }, valid = name.isNotBlank(),
+    val profileLength = remember(persona) { characterProfileLength(persona) }
+    WorldPanelForm(ui, onNav, "保存", { ui.saveRole(world, name, persona) },
+        valid = name.isNotBlank() && profileLength <= CREATIVE_CHARACTER_PROFILE_LIMIT,
         alternative = if (role == null) null else {
             { TextButton(enabled = !ui.busy, onClick = { ui.advancePanel(WorldPanel.DELETE_ROLE) }) { Text("移除角色") } }
         }) {
         NameField(name, "角色名称", ui.busy) { if (it.length <= 100) name = it }
-        OutlinedTextField(value = persona, onValueChange = { if (it.length <= 9000) persona = it },
-            label = { Text("身份、性格或关系") }, enabled = !ui.busy, minLines = 3, maxLines = 6,
-            modifier = Modifier.fillMaxWidth())
+        CharacterProfileField(persona, { persona = it }, profileLength, "身份、性格或关系", !ui.busy, 3)
     }
 }
 

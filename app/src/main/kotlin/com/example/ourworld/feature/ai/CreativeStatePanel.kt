@@ -60,7 +60,6 @@ internal fun CreativeStatePanel(
     state: StateBaseline,
     onEdit: (StateOwner) -> Unit,
     onEditFields: () -> Unit,
-    onEditRules: () -> Unit,
     onClose: () -> Unit,
 ) {
     AlertDialog(
@@ -96,7 +95,6 @@ internal fun CreativeStatePanel(
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = onEditFields) { Text("状态字段") }
-                        TextButton(onClick = onEditRules) { Text("记忆规则") }
                     }
                 }
             }

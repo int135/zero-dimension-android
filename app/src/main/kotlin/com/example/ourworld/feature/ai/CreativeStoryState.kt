@@ -34,7 +34,8 @@ internal object CreativeStoryState {
         record(db, copy, thread, boundary, StateCommit(state.schema, writes))
     }
 
-    fun record(db: SQLiteDatabase, copy: String, thread: String?, reply: Long?, commit: StateCommit, pending: Boolean = false) {
+    fun record(db: SQLiteDatabase, copy: String, thread: String?, reply: Long?, commit: StateCommit, pending: Boolean = false,
+        historyBatch:Long?=null,historyAnchor:Long?=null,snapshotAttempt:String?=null) {
         for ((owner, next) in commit.writes) {
             val before = JSONObject(owner.snapshot.json)
             val after = JSONObject(next)
@@ -47,7 +48,12 @@ internal object CreativeStoryState {
             if (changed.length() > 0) db.insertOrThrow("creative_story_state", null, values(
                 "copy_id" to copy, "thread_id" to thread, "reply_id" to reply, "owner_id" to owner.id,
                 "changes" to changed.toString(),
-            ).apply { if (pending) put("pending", 1) })
+            ).apply {
+                if(pending) put("pending",1)
+                if(historyBatch!=null) put("history_batch",historyBatch)
+                if(historyAnchor!=null) put("history_anchor",historyAnchor)
+                if(snapshotAttempt!=null) put("snapshot_attempt",snapshotAttempt)
+            })
         }
     }
 
@@ -59,10 +65,12 @@ internal object CreativeStoryState {
         val revisions = mutableMapOf<String, Long>()
         db.queryList(
             """SELECT s.id,s.owner_id,s.changes FROM creative_story_state s LEFT JOIN threads t ON t.id=s.thread_id
-               WHERE s.copy_id=? AND (s.pending=0 OR ?='') AND (s.thread_id IS NULL OR t.id=? OR (?='1' AND t.story_order<COALESCE(
+               WHERE s.copy_id=? AND (s.pending=0 OR ?='')
+               AND (s.snapshot_attempt IS NULL OR (COALESCE(s.thread_id,'')=?))
+               AND (s.thread_id IS NULL OR t.id=? OR (?='1' AND t.story_order<COALESCE(
                    (SELECT story_order FROM threads WHERE copy_id=s.copy_id AND id=?), 9223372036854775807)))
                ORDER BY s.pending,COALESCE(t.story_order,0),s.id""",
-            arrayOf(copy, thread.orEmpty(), thread.orEmpty(), if (recall) "1" else "0", thread.orEmpty()),
+            arrayOf(copy, thread.orEmpty(),thread.orEmpty(), thread.orEmpty(), if (recall) "1" else "0", thread.orEmpty()),
         ) {
             val owner = owners[getString(1)] ?: return@queryList
             val state = states.getOrPut(owner.id) { JSONObject() }
