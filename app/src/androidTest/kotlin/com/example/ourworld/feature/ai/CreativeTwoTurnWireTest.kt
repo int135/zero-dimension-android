@@ -85,7 +85,7 @@ class CreativeTwoTurnWireTest {
                         if(blankInner && extractions.size==2) generated["/穿着"]="雨衣"
                         val changes=JSONArray(generated.map{(path,value)->JSONObject()
                             .put("target","角色:小林").put("op","set").put("path",path).put("value",value)})
-                        return req.fixtureExtractionReply(changes)
+                        return req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,true) }, changes)
                     }
                     val body=if(!req.getBoolean("stream")){
                         summaries+=req

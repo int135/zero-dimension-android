@@ -145,7 +145,8 @@ private fun applyChange(values: JSONObject, field: StateField, listItem: Boolean
 /** Mainline current-state generation: no evidence is requested or fabricated.
  * Verify the complete explicit writable frame and apply the same typed values
  * used by manual/scene operations, without changing their evidence policy. */
-internal fun prepareCurrentStateCommit(baseline:StateBaseline,operations:List<StatePlanChange>):StateCommit {
+internal fun prepareCurrentStateCommit(baseline:StateBaseline,operations:List<StatePlanChange>,
+                                       fullSnapshot:Boolean=false):StateCommit {
     val staged=linkedMapOf<StateOwner,JSONObject>()
     val seen=mutableSetOf<Pair<String,String>>()
     fun rejected(issue:StatePlanIssue)=StateCommit(baseline.schema,problem=issue.label)
@@ -163,6 +164,12 @@ internal fun prepareCurrentStateCommit(baseline:StateBaseline,operations:List<St
         val raw=staged.getOrPut(owner){JSONObject(owner.snapshot.json)}
         if(!applyChange(raw,field,false,StateChange(owner.target,change.op,field.path,change.value,"")))
             return rejected(StatePlanIssue.Type)
+    }
+    // The mainline transaction repeats coverage validation before touching SQLite.
+    // Scene generation retains its existing incremental policy.
+    if(fullSnapshot) {
+        val missing=missingCurrentStateFields(baseline,seen)
+        if(missing.isNotEmpty()) return StateCommit(baseline.schema,problem=missingCurrentStateMessage(missing))
     }
     val writes=staged.mapNotNull{(owner,raw)->
         val fields=baseline.schema.forScope(owner.scope)

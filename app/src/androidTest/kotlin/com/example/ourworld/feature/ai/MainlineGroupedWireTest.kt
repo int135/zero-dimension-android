@@ -69,7 +69,7 @@ class MainlineGroupedWireTest {
                             fun change(path:String,value:String)=JSONObject()
                                 .put("target","角色:林栀").put("op","set").put("path",path)
                                 .put("value",value)
-                            return req.fixtureExtractionReply(if(extractions.size==1)JSONArray()
+                            return req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,true) }, if(extractions.size==1)JSONArray()
                                 .put(change("/位置","图书馆"))
                                 .put(change("/穿着","蓝色校服")) else JSONArray())
                         }
@@ -132,7 +132,7 @@ class MainlineGroupedWireTest {
                 当前状态以这里已确认的记录为准。
                 角色可用路径
                 /位置 文字、/穿着 文字、/身体状况 文字、/情绪 文字、/正在做的事 文字、/饮食记录 文字列表、/随身物品 文字列表
-                角色:林栀 {"位置":"图书馆","穿着":"蓝色校服"}
+                角色:林栀 {"位置":"图书馆","穿着":"蓝色校服","饮食记录":[]}
             """.trimIndent()
             val messages = payload.getJSONArray("messages")
             assertEquals(listOf("system", "user", "assistant", "user"), (0 until messages.length()).map { messages.getJSONObject(it).getString("role") })
@@ -180,7 +180,7 @@ class MainlineGroupedWireTest {
                         override fun getResponseCode() = 200
                         override fun getInputStream(): java.io.InputStream {
                             val packet = JSONObject(sink.toString("UTF-8"))
-                            if (packet.fixtureIsExtraction()) { extractions += packet; return packet.fixtureExtractionReply() }
+                            if (packet.fixtureIsExtraction()) { extractions += packet; return packet.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,copy.recall) }) }
                             requests += packet
                             val prose = if (count > 0) "陈默点点头。" else "窗外吹过一阵风。"
                             val reply = prose

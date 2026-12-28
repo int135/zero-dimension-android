@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.ourworld.core.data.LocalModelClient
 import com.example.ourworld.feature.ai.state.currentStateSchema
+import com.example.ourworld.feature.ai.state.StateSchema
 import com.example.write.WriteTheme
 import com.example.write.localai.AiProfile
 import com.example.write.localai.ApiChat
@@ -71,19 +72,24 @@ class HiStateFormatUiDiagnosticTest {
         val reason=choice.getString("finish_reason")
         val expected=File(base.cacheDir,"hi-real-remote-expectation.json")
         val config=JSONObject(expected.readText(Charsets.UTF_8))
-        exercise("real-remote",raw,config.getBoolean("accept"),config.getInt("fields"),reason)
+        exercise("real-remote",raw,config.getBoolean("accept"),config.getInt("fields"),reason,
+            fullSchema=StateSchema.characterDefaults())
     }
     @Test fun actualLocalNativeCapture() {
         val file=File(base.cacheDir,"hi-real-native-response.json")
         org.junit.Assume.assumeTrue("Actual local structured schema fixture",file.exists())
         val packet=JSONObject(file.readText(Charsets.UTF_8))
         val raw=packet.getJSONObject("message").optString("content")
-        val config=JSONObject(File(base.cacheDir,"hi-real-native-expectation.json").readText(Charsets.UTF_8))
-        exercise("real-native",raw,config.getBoolean("accept"),config.getInt("fields"),packet.getString("done_reason"))
+        // The archived real native reply supplied five of seven fields. Under the
+        // new full-snapshot contract the exact same public content must be rejected.
+        assertEquals(5,JSONObject(raw).getJSONArray("stateChanges").length())
+        exercise("real-native",raw,false,0,packet.getString("done_reason"),
+            expectedError="缺少必填状态字段",fullSchema=StateSchema.characterDefaults())
     }
     private fun exercise(label:String,raw:String?,accept:Boolean,fields:Int,reason:String="stop",
                          http:Int=200,expectedError:String=if(reason=="stop")formatError else "角色状态生成未完整结束",
-                         expectedRaw:String?=raw) {
+                         expectedRaw:String?=raw,
+                         fullSchema:StateSchema=StateSchema(StateSchema.characterDefaults().fields.filter{it.path=="/穿着"})) {
         val nonce=UUID.randomUUID().toString()
         val dir=File(base.cacheDir,"hi-format-"+nonce).also{check(it.mkdir())}
         val context=object:ContextWrapper(base) {
@@ -138,7 +144,10 @@ class HiStateFormatUiDiagnosticTest {
         }
         val model=LocalModelClient(context,AiProfile(address="https://fixture.invalid",model="qwen3.5-9b-local",enabled=true,hasKey=true),api){_,_->"fictional"}
         val repo=CreativeRepository(store,model,copy)
-        val schema=runBlocking{JSONObject(currentStateSchema(repo.stateBaseline(null)))}
+        val schema=runBlocking{
+            repo.saveStateSchema(repo.stateBaseline(null).schema,fullSchema)
+            JSONObject(currentStateSchema(repo.stateBaseline(null),fullSnapshot=true))
+        }
         ui.setContent { WriteTheme { Chat(repo,remember{ChatEditor()},{},null,{},{},Modifier,"虚构测试副本",{}) } }
         val input=ui.onNodeWithTag("creative.input")
         ui.waitUntil(10000){ui.onAllNodes(hasTestTag("creative.input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}

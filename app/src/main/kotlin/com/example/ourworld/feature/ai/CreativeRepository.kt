@@ -349,7 +349,7 @@ internal class CreativeRepository(
                     copy.recall, resetVersion, summariesEnabled, store.contactRevision(copy.id), store.plotCopy())
                 val work = store.prepareGeneratedState(copy.id, thread, guard)
                 emit(JSONObject().put("recoveryNotice", "正在生成当前角色状态…"))
-                val request = CurrentStateRequest(work.baseline, work.payload)
+                val request = CurrentStateRequest(work.baseline, work.payload, fullSnapshot = true)
                 val capture = onStateDiagnostic?.let { StateJsonCapture() }
                 val changes = try {
                     request.decode(model.generateStateJson(request, capture))

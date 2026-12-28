@@ -84,7 +84,7 @@ class LegacyMemoryRuleRemovalTest {
                     override fun getInputStream():InputStream {
                         val req=JSONObject(sink.toString("UTF-8"))
                         requests += req
-                        return if(req.fixtureIsExtraction()) req.fixtureExtractionReply()
+                        return if(req.fixtureIsExtraction()) req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,copy.recall) })
                         else req.fixtureReply("林栀点点头。")
                     }
                     override fun connect()=Unit
@@ -166,15 +166,21 @@ class ActualLocalStatePlanReplayTest {
                             req.fixtureAssertExtractionRequest()
                             if(requests.count{it.fixtureIsExtraction()}==1) {
                                 assertEquals(0,req.fixtureCompletedTurns().length())
-                                return req.fixtureExtractionReply()
+                                return req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,copy.recall) })
                             }
                             assertEquals(1,req.fixtureCompletedTurns().length())
                             assertEquals(expectedBody,req.fixtureCompletedTurns().getJSONObject(0).getString("assistantReply").trimEnd())
                             // Synthetic new state generation intentionally removes the retired evidence
                             // property, while the previous actual model prose stays completely untouched.
                             val generated=JSONArray((0 until legacyMetadata.length()).map{i->
-                                JSONObject(legacyMetadata.getJSONObject(i).toString()).apply{remove("evidence")}})
-                            return req.fixtureExtractionReply(generated)
+                                JSONObject(legacyMetadata.getJSONObject(i).toString()).apply{
+                                    remove("evidence")
+                                    // The captured legacy envelope used a full-width colon.
+                                    // Only these newly synthesized state rows use the canonical
+                                    // target; actualProse below remains byte-for-byte untouched.
+                                    if(getString("target")=="角色：林栀") put("target","角色:林栀")
+                                }})
+                            return req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,copy.recall) },generated)
                         }
                         if(requests.count{!it.fixtureIsExtraction()}>1) return req.fixtureReply("接着写。")
                         // Stream the exact captured model text without rewriting a single character.

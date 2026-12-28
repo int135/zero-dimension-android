@@ -99,6 +99,7 @@ class PlanningJsonModeTest {
             assertNull(f.store.memoryBoundary(f.copy.id))
             assertEquals("{}",f.repo.stateBaseline(thread).owners.single().snapshot.json)
             val input=CreativeInput(true,"","好久不见，一起出去走走吧。")
+            f.stageOne=fixtureCompleteExtractionText(f.repo.stateBaseline(thread))
             f.repo.ask(input.message(),thread,input).collect{}
             assertEquals(2,f.requests.size)
             val plan=f.requests[0];assertExtractionWire(plan)
@@ -124,7 +125,8 @@ class PlanningJsonModeTest {
         Fixture(false).use { f->
             f.role();f.store.setStateEnabled(f.copy.id,true)
             val input=CreativeInput(true,"","你好。")
-            f.stageOne="""{"stateChanges":[{"target":"角色:林栀","path":"/穿着","op":"set","value":"蓝色外套"}]}"""
+            f.stageOne=fixtureCompleteExtractionText(f.repo.stateBaseline(null),JSONArray().put(JSONObject()
+                .put("target","角色:林栀").put("path","/穿着").put("op","set").put("value","蓝色外套")))
             f.repo.ask(input.message(),null,input).collect{}
             assertEquals(2,f.requests.size)
             assertExtractionWire(f.requests[0])
@@ -135,7 +137,7 @@ class PlanningJsonModeTest {
             val thread=f.store.threads(f.copy.id).single().id
             assertEquals("蓝色外套",JSONObject(f.repo.stateBaseline(thread).owners.single().snapshot.json).getString("穿着"))
             val next=CreativeInput(true,"","接着聊吧。")
-            f.stageOne="""{"stateChanges":[]}"""
+            f.stageOne=fixtureCompleteExtractionText(f.repo.stateBaseline(thread))
             f.repo.ask(next.message(),thread,next).collect{}
             assertEquals(4,f.requests.size)
             assertExtractionWire(f.requests[2])

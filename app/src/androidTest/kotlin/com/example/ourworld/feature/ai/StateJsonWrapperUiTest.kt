@@ -9,6 +9,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.ourworld.core.data.LocalModelClient
+import com.example.ourworld.feature.ai.state.currentStateSchema
 import com.example.write.WriteTheme
 import com.example.write.localai.AiProfile
 import com.example.write.localai.ApiChat
@@ -74,6 +75,18 @@ class StateJsonWrapperUiTest {
         operations.put(JSONObject(operations.getJSONObject(0).toString()))
         exercise(packet.toString(2),false,"duplicate","存在重复目标与字段或重复键")
     }
+    @Test fun markedPacketMissingOneFieldBlocksAllTwentySevenOthers() {
+        val packet=JSONObject(wrapped)
+        val operations=packet.getJSONArray("stateChanges")
+        val missing=operations.getJSONObject(operations.length()-1)
+        val path=missing.getString("path")
+        packet.put("stateChanges",JSONArray((0 until operations.length()-1).map { operations.get(it) }))
+        exercise(packet.toString(2),false,"missing-one","缺少必填状态字段 1 项")
+    }
+    @Test fun markedEmptyArrayCannotInitializeWritableRoles() {
+        exercise(JSONObject(wrapped).put("stateChanges",JSONArray()).toString(2),false,
+            "missing-all","缺少必填状态字段 28 项")
+    }
     private fun exercise(raw:String,accept:Boolean,label:String,
                          expectedError:String="JSON 格式或字段结构不符合协议") {
         assertEquals(28,changes.length())
@@ -132,6 +145,7 @@ class StateJsonWrapperUiTest {
         }
         val model=LocalModelClient(context,AiProfile(address="https://fixture.invalid",model="fixture",enabled=true,hasKey=true),api){_,_->"fictional"}
         val repository=CreativeRepository(store,model,copy)
+        val nativeSchema=runBlocking{JSONObject(currentStateSchema(repository.stateBaseline(null),fullSnapshot=true))}
         ui.setContent { WriteTheme { Chat(repository,remember{ChatEditor()},{},null,{},{},Modifier,"虚构格式副本",{}) } }
         val input=ui.onNodeWithTag("creative.input")
         ui.waitUntil(10000){ui.onAllNodes(hasTestTag("creative.input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
@@ -142,7 +156,7 @@ class StateJsonWrapperUiTest {
         else ui.waitUntil(15000){ui.onAllNodesWithText(expectedError,substring=true).fetchSemanticsNodes().isNotEmpty()}
         ui.waitForIdle()
         val proof=JSONObject().put("input","hi").put("accepted",accept).put("modelPublicContent",raw)
-            .put("requests",JSONArray(requests.toList()))
+            .put("requests",JSONArray(requests.toList())).put("nativeSchema",nativeSchema)
         val thread=runBlocking{store.threads(copy.id).singleOrNull()?.id}
         val state=states(thread)
         proof.put("finalState",state)
@@ -179,7 +193,7 @@ class StateJsonWrapperUiTest {
         }
         ui.onNodeWithTag("creative.state-json-close",useUnmergedTree=true).performClick()
         proof.put("diagnosticRaw",raw)
-        File(base.cacheDir,"state-marker-"+label+"-proof.json").writeText(proof.toString(2),Charsets.UTF_8)
+        File(base.cacheDir,"full-state-marker-"+label+"-proof.json").writeText(proof.toString(2),Charsets.UTF_8)
         store.close()
     }
 }

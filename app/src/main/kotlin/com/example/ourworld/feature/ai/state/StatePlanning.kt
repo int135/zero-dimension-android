@@ -9,6 +9,9 @@ import java.io.StringReader
 internal const val CURRENT_STATE_RULE = "逐个角色生成当前状态。参考已有角色设定、已完成剧情和概要，以最新进展为准，未变化的字段保留原值。空状态需要初始化，首次填写也算变化；没有参考文本时自行生成合理的初始状态。"
 internal const val CURRENT_STATE_PROTOCOL = "只返回 JSON 对象，stateChanges 为数组。每项照抄可写的 target 和 path，op 为 set 时提供符合字段类型的完整 value，remove 时省略 value。同一角色同一字段只提交一次。仅在没有可写字段或无需初始化且无变化时返回空数组。"
 
+internal const val FULL_CURRENT_STATE_RULE = "每轮根据已有角色设定、剧情、概要和当前状态，逐个角色整理所有可写状态字段。已变化的字段更新，未变化的沿用原值；没有参考信息时合理初始化。"
+internal const val FULL_CURRENT_STATE_PROTOCOL = "只返回 JSON 对象，stateChanges 为数组。每个可写 target 和 path 必须出现且仅出现一次，set 时提供符合类型的完整 value，需要清除时使用 remove。仅在没有可写字段时返回空数组。"
+
 internal const val STATE_PLAN_RECEIVE_LIMIT = 16_000
 
 /** A typed operation is applied only after the whole stateChanges packet passes validation. */
@@ -28,9 +31,25 @@ internal data class StatePlanGuard(
  * for every role. The provider's ordinary JSON-object mode does not receive this schema.
  */
 internal fun statePlanSchema(baseline:StateBaseline):String=stateOperationSchema(baseline,"statePlan")
-internal fun currentStateSchema(baseline:StateBaseline):String=stateOperationSchema(baseline,"stateChanges")
+internal fun currentStateSchema(baseline:StateBaseline,fullSnapshot:Boolean=false):String=
+    stateOperationSchema(baseline,"stateChanges",fullSnapshot)
 
-private fun stateOperationSchema(baseline:StateBaseline,key:String):String {
+/** Every actual configured, unlocked pair. Never include the implicit manual overview. */
+internal fun requiredCurrentStateFields(baseline:StateBaseline):List<Pair<String,String>> =
+    baseline.owners.flatMap { owner ->
+        baseline.schema.fields.filter { it.scope==owner.scope && !it.locked }.map { owner.target to it.path }
+    }.distinct()
+
+internal fun missingCurrentStateFields(baseline:StateBaseline,seen:Set<Pair<String,String>>):List<Pair<String,String>> =
+    requiredCurrentStateFields(baseline).filterNot(seen::contains)
+
+internal fun missingCurrentStateMessage(missing:List<Pair<String,String>>):String =
+    "缺少必填状态字段 ${missing.size} 项：" +
+        missing.groupBy({it.first},{it.second}).entries.joinToString("；") { (target,paths) ->
+            "$target ${paths.joinToString("、")}"
+        }
+
+private fun stateOperationSchema(baseline:StateBaseline,key:String,fullSnapshot:Boolean=false):String {
     val unique=baseline.owners.groupBy { it.target }.values.mapNotNull { it.singleOrNull() }
     val variants=JSONArray()
     fun choices(values:List<String>)=JSONObject().put("type","string").put("enum",JSONArray(values))
@@ -62,6 +81,12 @@ private fun stateOperationSchema(baseline:StateBaseline,key:String):String {
     val array=JSONObject().put("type","array")
     if(variants.length()==0) array.put("maxItems",0)
     else array.put("items",JSONObject().put("anyOf",variants))
+    if(fullSnapshot) {
+        // Cardinality is supported by the native JSON-schema decoder. It cannot
+        // prove pair uniqueness/coverage; the app independently checks both.
+        val count=requiredCurrentStateFields(baseline.copy(owners=unique)).size
+        array.put("minItems",count).put("maxItems",count)
+    }
     return JSONObject().put("type","object").put("properties",JSONObject().put(key,array))
         .put("required",JSONArray(listOf(key))).put("additionalProperties",false).toString()
 }
@@ -77,8 +102,12 @@ internal enum class StatePlanIssue(val label:String) {
     Duplicate("存在重复目标与字段或重复键"),
     Type("状态值类型或范围不符"),
     Operation("状态操作缺失或不被允许"),
+    Missing("缺少必填状态字段"),
 }
-internal data class StatePlanParseResult(val plan:StatePlan?=null,val issue:StatePlanIssue?=null)
+internal data class StatePlanParseResult(
+    val plan:StatePlan?=null,val issue:StatePlanIssue?=null,
+    val missing:List<Pair<String,String>> = emptyList(),
+)
 private class InvalidPlan(val issue:StatePlanIssue):Exception()
 private fun planCheck(condition:Boolean,issue:StatePlanIssue) {
     if(!condition) throw InvalidPlan(issue)
@@ -92,6 +121,14 @@ internal fun inspectStatePlan(raw: String, baseline: StateBaseline) =
 
 internal fun inspectCurrentStateChanges(raw: String, baseline: StateBaseline) =
     inspectOperations(raw, baseline, current = true)
+
+/** Mainline only: complete legal operations are required before any DB staging. */
+internal fun inspectFullCurrentStateChanges(raw:String,baseline:StateBaseline):StatePlanParseResult {
+    val inspected=inspectCurrentStateChanges(raw,baseline)
+    val changes=inspected.plan?.changes ?: return inspected
+    val missing=missingCurrentStateFields(baseline,changes.map { it.target to it.path }.toSet())
+    return if(missing.isEmpty()) inspected else StatePlanParseResult(issue=StatePlanIssue.Missing,missing=missing)
+}
 
 private fun inspectOperations(raw: String, baseline: StateBaseline, current: Boolean): StatePlanParseResult = try {
     require(raw.length in 1..STATE_PLAN_RECEIVE_LIMIT)

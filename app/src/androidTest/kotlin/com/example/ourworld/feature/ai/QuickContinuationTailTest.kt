@@ -69,7 +69,7 @@ class QuickContinuationTailTest {
                         changes.put(JSONObject().put("target","角色:许悦").put("path","/穿着")
                             .put("op","set").put("value","白色外套"))
                     }
-                    return req.fixtureExtractionReply(changes)
+                    return req.fixtureCompleteExtractionReply(runBlocking { store.storyState(copy.id,store.threads(copy.id).lastOrNull()?.id,copy.recall) },changes)
                 }
                 requests += req; return wire.byteInputStream()
             }

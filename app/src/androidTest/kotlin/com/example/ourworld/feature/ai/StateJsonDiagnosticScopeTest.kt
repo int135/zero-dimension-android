@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.ourworld.core.data.LocalModelClient
+import com.example.ourworld.feature.ai.state.StateSchema
 import com.example.write.WriteTheme
 import com.example.write.localai.AiProfile
 import com.example.write.localai.ApiChat
@@ -103,6 +104,14 @@ class StateJsonDiagnosticScopeTest {
         val model=LocalModelClient(context,AiProfile(address="https://fixture.invalid",model="fixture",enabled=true,hasKey=true),api){_,_->"fictional"}
         val a=CreativeRepository(store,model,copyA)
         val b=CreativeRepository(store,model,copyB)
+        init {
+            // The diagnostic fixture explicitly configures one writable field.
+            val one=StateSchema(StateSchema.characterDefaults().fields.filter{it.path=="/穿着"})
+            runBlocking {
+                a.saveStateSchema(a.stateBaseline(null).schema,one)
+                b.saveStateSchema(b.stateBaseline(null).schema,one)
+            }
+        }
         override fun close(){blockA?.countDown();store.close()}
     }
 

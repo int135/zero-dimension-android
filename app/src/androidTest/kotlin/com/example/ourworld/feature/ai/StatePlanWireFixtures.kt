@@ -1,12 +1,17 @@
 package com.example.ourworld.feature.ai
 
+import com.example.ourworld.feature.ai.state.StateBaseline
+import com.example.ourworld.feature.ai.state.stateValue
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 
-/** Exact latest user-approved current-state generation wording. */
-internal const val APPROVED_HISTORY_EXTRACTION = "逐个角色生成当前状态。参考已有角色设定、已完成剧情和概要，以最新进展为准，未变化的字段保留原值。空状态需要初始化，首次填写也算变化；没有参考文本时自行生成合理的初始状态。"
-internal const val APPROVED_HISTORY_CONTRACT = "只返回 JSON 对象，stateChanges 为数组。每项照抄可写的 target 和 path，op 为 set 时提供符合字段类型的完整 value，remove 时省略 value。同一角色同一字段只提交一次。仅在没有可写字段或无需初始化且无变化时返回空数组。"
+/** Exact latest user-approved mainline full-state generation wording. */
+internal const val APPROVED_HISTORY_EXTRACTION = "每轮根据已有角色设定、剧情、概要和当前状态，逐个角色整理所有可写状态字段。已变化的字段更新，未变化的沿用原值；没有参考信息时合理初始化。"
+internal const val APPROVED_HISTORY_CONTRACT = "只返回 JSON 对象，stateChanges 为数组。每个可写 target 和 path 必须出现且仅出现一次，set 时提供符合类型的完整 value，需要清除时使用 remove。仅在没有可写字段时返回空数组。"
+// Existing scene protocol remains independent and unchanged.
+internal const val APPROVED_SCENE_EXTRACTION = "逐个角色生成当前状态。参考已有角色设定、已完成剧情和概要，以最新进展为准，未变化的字段保留原值。空状态需要初始化，首次填写也算变化；没有参考文本时自行生成合理的初始状态。"
+internal const val APPROVED_SCENE_CONTRACT = "只返回 JSON 对象，stateChanges 为数组。每项照抄可写的 target 和 path，op 为 set 时提供符合字段类型的完整 value，remove 时省略 value。同一角色同一字段只提交一次。仅在没有可写字段或无需初始化且无变化时返回空数组。"
 internal const val RETIRED_HISTORY_EXTRACTION = "根据当前已确认状态与已完成剧情，整理截至剧情末尾的角色状态。只记录有明确依据的新状态或实际变化；未变化的字段沿用原值，未知字段留空，不把计划和假设当作事实。"
 internal const val RETIRED_HISTORY_CONTRACT = "只返回 JSON 对象，stateChanges 为数组；每项使用当前配置的 target、path、op、value 和 evidence，evidence 必须引用已完成剧情中的真实依据；无变化返回空数组。"
 internal const val RETIRED_PLANNING_RULE = "根据当前已确认状态、本轮用户输入和相关剧情，规划本轮将实际发生的事件及对应的角色状态变化。只返回 JSON，未发生变化的字段无需提交。"
@@ -46,6 +51,7 @@ internal fun JSONObject.fixtureAssertExtractionRequest() {
     assertEquals(1,system.lineSequence().count { it==APPROVED_HISTORY_CONTRACT })
     assertFalse(RETIRED_PLANNING_RULE in system || RETIRED_PLANNING_PROTOCOL in system || RETIRED_PLANNED_NARRATIVE in system)
     assertFalse(RETIRED_HISTORY_EXTRACTION in system || RETIRED_HISTORY_CONTRACT in system)
+    assertFalse(APPROVED_SCENE_EXTRACTION in system || APPROVED_SCENE_CONTRACT in system)
     assertFalse("state generation must not ask for new prose or evidence", MAINLINE_WRITING_RULE in system || "evidence" in system)
     val data=fixtureGenerationData()
     val roles=data.getJSONArray("roles")
@@ -68,6 +74,49 @@ internal fun JSONObject.fixtureExtractionReply(changes:JSONArray=JSONArray()):ja
     return fixtureReply(JSONObject().put("stateChanges",changes).toString())
 }
 
+
+
+// Only explicitly selected synthetic success fixtures use this helper. It does NOT
+// repair actual captured model packets, invalid test packets, or production output.
+// Previous tests about unrelated prose/rollback behavior retain their known values.
+// Missing unknown fields are explicitly cleared, except the existing append-only
+// meals field initialized as an empty list rather than invoking a forbidden remove.
+internal fun fixtureCompleteStateChanges(baseline: StateBaseline, overrides: JSONArray = JSONArray()): JSONArray {
+    val expected = baseline.owners.flatMap { owner ->
+        baseline.schema.fields.filter { it.scope == owner.scope && !it.locked }.map { owner.target to it.path }
+    }.toSet()
+    val explicit = linkedMapOf<Pair<String,String>, JSONObject>()
+    for (index in 0 until overrides.length()) {
+        val item = overrides.getJSONObject(index)
+        val pair = item.getString("target") to item.getString("path")
+        check(pair in expected && explicit.put(pair, item) == null) { "Fixture override is not uniquely writable: $pair" }
+    }
+    return JSONArray().also { out ->
+        baseline.owners.forEach { owner ->
+            val before = JSONObject(owner.snapshot.json)
+            baseline.schema.fields.filter { it.scope == owner.scope && !it.locked }.forEach { field ->
+                val pair = owner.target to field.path
+                val supplied = explicit[pair]
+                val value = before.stateValue(field.path)
+                out.put(supplied ?: JSONObject().put("target", owner.target).put("path", field.path).also { row ->
+                    if (value != null || field.id == "built-in:meals") {
+                        row.put("op", "set").put("value", value ?: JSONArray())
+                    } else row.put("op", "remove")
+                })
+            }
+        }
+        assertEquals(expected.size, out.length())
+    }
+}
+
+internal fun fixtureCompleteExtractionText(baseline: StateBaseline, changes: JSONArray = JSONArray()): String =
+    JSONObject().put("stateChanges", fixtureCompleteStateChanges(baseline, changes)).toString()
+
+internal fun JSONObject.fixtureCompleteExtractionReply(baseline: StateBaseline,
+        overrides: JSONArray = JSONArray()): java.io.InputStream {
+    fixtureAssertExtractionRequest()
+    return fixtureReply(fixtureCompleteExtractionText(baseline, overrides))
+}
 
 // Migration aliases for independently owned legacy regression source while it is being updated.
 internal const val APPROVED_STAGE_ONE=APPROVED_HISTORY_EXTRACTION

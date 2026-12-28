@@ -193,7 +193,7 @@ class StateJsonWrapperParserTest {
         assertEquals("stateChanges", schema.getJSONArray("required").getString(0))
         val emptySchema = JSONObject(currentStateSchema(baseline.copy(schema = StateSchema(emptyList()))))
         assertEquals(0, emptySchema.getJSONObject("properties").getJSONObject("stateChanges").getInt("maxItems"))
-        assertEquals(APPROVED_HISTORY_EXTRACTION, CURRENT_STATE_RULE)
-        assertEquals(APPROVED_HISTORY_CONTRACT, CURRENT_STATE_PROTOCOL)
+        assertEquals(APPROVED_SCENE_EXTRACTION, CURRENT_STATE_RULE)
+        assertEquals(APPROVED_SCENE_CONTRACT, CURRENT_STATE_PROTOCOL)
     }
 }

@@ -1160,7 +1160,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             requirePlanCurrent(copy,thread,guard)
             if(hasGeneratedAttempt(copy) || generatedWork(copy,thread,guard)!=work)
                 throw ApiError(409,"角色设定、已完成剧情或记忆设定已变化，请重新发送。")
-            val commit=prepareCurrentStateCommit(guard.baseline,changes)
+            val commit=prepareCurrentStateCommit(guard.baseline,changes,fullSnapshot=true)
             commit.problem?.let{throw ApiError(422,"角色状态生成未通过校验（$it），本轮尚未发送正文；输入已保留。")}
             val id=UUID.randomUUID().toString()
             insertOrThrow("creative_generated_state_attempts",null,values("id" to id,"copy_id" to copy,"thread_id" to thread))
