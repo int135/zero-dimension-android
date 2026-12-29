@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -22,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
@@ -31,7 +33,6 @@ import com.example.write.localai.AiConfigurationSheet
 import com.example.write.localai.AiSettings
 import com.example.write.localai.LocalModels
 import com.example.write.translation.TranslationLibrary
-import com.example.write.reader.LibraryScreen
 import com.example.write.reader.ReaderScreen
 import com.example.write.transfer.BackupScreen
 import com.example.write.workspace.ChaptersScreen
@@ -202,12 +203,10 @@ private fun WriteApp(
                             when (here.page) {
                                 Page.SHELF -> shelf.SaveableStateProvider(homeTab.name) {
                                     when (homeTab) {
-                                        HomeTab.WORKS -> LibraryScreen(
-                                            store = store,
-                                            onEdit = { go(Route(Page.EDIT, it)) },
-                                            onRead = { book, chapter -> go(Route(Page.READ, book, chapter)) },
-                                            onOpenMenu = openMenu,
-                                        )
+                                        // Keep Works reachable without mounting the bookshelf or loading its data.
+                                        HomeTab.WORKS -> Box(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                                            HomeHeading(HomeTab.WORKS, openMenu)
+                                        }
                                         HomeTab.CREATE -> Unit // restored legacy entry redirects above
                                         HomeTab.PERSONAL -> SettingsDestination(back, onBodySize,
                                             onBackup = { go(Route(Page.TRANSFER)) }, onOpenMenu = openMenu)

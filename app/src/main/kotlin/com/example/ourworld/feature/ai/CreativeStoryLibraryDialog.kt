@@ -120,8 +120,10 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("剧情概要")
-                        Text(if (automatic==false) "关闭后不生成，也不向 AI 发送已保存概要。"
-                            else if (repository.online) "每轮写完后用当前 API 整理，可能产生费用。"
+                        Text(if (automatic==false) {
+                            "已关闭，不生成或发送概要。开启后会开始整理本副本待处理的完整剧情。" +
+                                if (repository.online) "使用当前 API，可能产生费用。" else ""
+                        } else if (repository.online) "每轮写完后用当前 API 整理，可能产生费用。"
                              else "每轮写完后在本机整理。", style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = automatic == true, enabled = automatic != null && !savingAuto,
@@ -131,7 +133,7 @@ internal fun CreativeStoryLibraryDialog(repository: CreativeRepository, scope: C
                             settingsError = false
                             scope.launch {
                                 try {
-                                    repository.setAutoOverview(enabled)
+                                    repository.setAutoOverview(enabled, catchUp = true)
                                     automatic = enabled
                                 } catch (failure: Exception) {
                                     if (failure is CancellationException) throw failure

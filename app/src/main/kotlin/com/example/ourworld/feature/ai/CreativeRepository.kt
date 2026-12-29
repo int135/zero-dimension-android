@@ -175,7 +175,15 @@ internal class CreativeRepository(
     suspend fun delete(id: String) = store.removeThread(copy.id, id)
     val recallEnabled get() = copy.recall
     suspend fun autoOverview() = store.autoOverview(copy.id)
-    suspend fun setAutoOverview(enabled: Boolean) = store.setAutoOverview(copy.id, enabled)
+    suspend fun setAutoOverview(enabled: Boolean, catchUp: Boolean = false) {
+        val changed = store.setAutoOverview(copy.id, enabled)
+        // Only an explicit OFF -> ON requests catch-up. The worker enforces the selected copy,
+        // the current switch and the clear-history boundary before generating or saving.
+        if (changed && enabled && catchUp) synopsis.request(copy.id)
+    }
+    val plotRunning get() = synopsis.running
+    val copyId get() = copy.id
+    suspend fun pendingChapterPlot(id: String) = store.pendingChapterPlot(copy.id, id)
 
     suspend fun autoRefreshOverview(thread: String, refresh: (suspend (String) -> Boolean)? = null): Boolean? {
         val enabled = autoOverview()

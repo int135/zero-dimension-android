@@ -105,6 +105,7 @@ internal class SharedPlotSync(private val db:()->SQLiteDatabase, private val bat
     private val manualWake=mutableSetOf<String>()
     private val joinOnSuccess=mutableSetOf<String>()
     val changes=MutableStateFlow(0L)
+    val running=MutableStateFlow(emptySet<String>())
     private fun <T> tx(body:SQLiteDatabase.()->T):T {
         val database=db(); database.beginTransactionNonExclusive()
         return try { database.body().also { database.setTransactionSuccessful() } } finally { database.endTransaction() }
@@ -152,7 +153,12 @@ internal class SharedPlotSync(private val db:()->SQLiteDatabase, private val bat
                 finally { changes.update { it+1 } }
             }
             jobs[copy]=next
-            next.invokeOnCompletion { synchronized(jobs) { if(jobs[copy]===next) { jobs.remove(copy);wake.remove(copy);manualWake.remove(copy) } } }
+            running.update { it + copy }
+            next.invokeOnCompletion { synchronized(jobs) {
+                if(jobs[copy]===next) { jobs.remove(copy);wake.remove(copy);manualWake.remove(copy) }
+                // A replacement job may have started before the old completion callback ran.
+                if(copy !in jobs) running.update { it - copy }
+            } }
             next.start()
             next
         }

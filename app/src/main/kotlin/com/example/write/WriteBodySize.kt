@@ -10,9 +10,9 @@ import androidx.compose.ui.unit.sp
 internal const val BODY_SIZE_PREFERENCE = "body_size"
 
 internal enum class WriteBodySize(val key: String, val label: String, private val step: Int) {
-    SMALL("small", "小", -2),
-    MEDIUM("medium", "中", 0),
-    LARGE("large", "大", 2);
+    SMALL("small", "小", 0),
+    MEDIUM("medium", "中", 2),
+    LARGE("large", "大", 4);
 
     // Keep Android's system scaling: use sp and leave LocalDensity/fontScale untouched.
     fun shiftSp(base: Float): Float = (base + step).coerceAtLeast(1f)

@@ -249,7 +249,24 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun setAutoOverview(copy: String, enabled: Boolean) = write { db ->
-        check(db.update("copies", values("auto_overview" to if (enabled) 1 else 0), "id=?", arrayOf(copy)) == 1)
+        db.transaction {
+            val old = queryList("SELECT auto_overview FROM copies WHERE id=?", arrayOf(copy)) { getInt(0) != 0 }.single()
+            if (old != enabled) check(update("copies", values("auto_overview" to if (enabled) 1 else 0), "id=?", arrayOf(copy)) == 1)
+            old != enabled
+        }
+    }
+
+    // The chapter-only view must not suggest a shared retry for another copy or for cleared turns.
+    suspend fun pendingChapterPlot(copy: String, thread: String): PlotCoverage? = read { db ->
+        db.transaction {
+            if (activeCreativeCopy()?.id != copy) return@transaction null
+            val version = plotVersion(copy)
+            val hasChapter = !version.current && queryList(
+                "SELECT 1 FROM plot_turn WHERE copy_id=? AND kind=0 AND scope=? AND seq>? LIMIT 1",
+                arrayOf(copy, thread, version.through.toString()),
+            ) { true }.isNotEmpty()
+            if (hasChapter) plotCoverage(copy) else null
+        }
     }
 
     suspend fun overviewReset()=read { it.overviewReset() }
