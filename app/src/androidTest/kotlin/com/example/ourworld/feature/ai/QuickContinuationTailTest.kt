@@ -116,7 +116,7 @@ class QuickContinuationTailTest {
             compose.onAllNodesWithText("stateChanges",substring=true).assertCountEquals(0)
             assertTrue(history.complete); f.checkRequest()
             runBlocking {
-                assertFalse(JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).has("穿着"))
+                assertEquals("灰色毛衣",JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).getString("穿着"))
                 f.wire=sse(listOf("随后我们继续前行。"))
                 f.repo.ask("继续故事。",f.thread,null).collect{}
                 assertEquals(2,f.extractions.size)
@@ -136,13 +136,13 @@ class QuickContinuationTailTest {
                 val saved=f.repo.history(f.thread).last()
                 assertEquals(layout,saved.text);assertEquals(layout,visible.toString());assertEquals(!truncated,saved.complete)
                 val state=JSONObject(f.repo.stateBaseline(f.thread).owners.first{it.name=="许悦"}.snapshot.json)
-                assertFalse(state.has("穿着"))
+                if (truncated) assertFalse(state.has("穿着")) else assertEquals("灰色毛衣",state.getString("穿着"))
                 f.checkRequest()
                 f.wire=sse(listOf("随后我们走到校门口。"))
                 f.repo.ask("下一轮继续。",f.thread,null).collect{}
                 val next=JSONObject(f.repo.stateBaseline(f.thread).owners.first{it.name=="许悦"}.snapshot.json)
                 if(truncated) {
-                    assertFalse(next.has("穿着"))
+                    assertEquals("灰色毛衣",next.getString("穿着"))
                     assertEquals(2,f.extractions.size)
                     assertEquals(1,f.extractions.last().fixtureCompletedTurns().length())
                     assertFalse("许悦换上白色外套。" in f.extractions.last().toString())
@@ -228,7 +228,7 @@ class QuickContinuationTailTest {
                 assertTrue(saved.complete);assertEquals(saved.text,visible.toString());return saved.text
             }
             assertEquals(layout,turn(continuationPrompt(1000),true))
-            assertFalse(JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).has("穿着"))
+            assertEquals("灰色毛衣",JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).getString("穿着"))
             val normal="雨停了。我把伞收起，走过校门。"
             f.wire=sse(JSONObject().put("reply",normal).put("stateChanges",JSONArray()).toString().chunked(2))
             assertEquals(normal,turn(continuationPrompt(1000),true))
@@ -254,7 +254,7 @@ class QuickContinuationTailTest {
                 val last=f.repo.history(f.thread).last()
                 assertEquals(body,visible.toString().trimEnd())
                 assertEquals(body,last.text.trimEnd());assertTrue(last.complete)
-                assertFalse(JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).has("穿着"))
+                assertEquals("灰色毛衣",JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).getString("穿着"))
                 f.wire=sse(listOf("然后我们继续走。"))
                 f.repo.ask("下一轮。",f.thread,null).collect{}
                 assertEquals("白色外套",JSONObject(f.repo.stateBaseline(f.thread).owners.first().snapshot.json).getString("穿着"))

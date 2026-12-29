@@ -64,6 +64,10 @@ internal data class StateSchema(val fields: List<StateField>) {
             StateField("built-in:outfit", "/穿着"),
             StateField("built-in:physical", "/身体状况"),
             StateField("built-in:mood", "/情绪"),
+            StateField("built-in:action", "/动作"),
+        ))
+
+        internal fun legacyCharacterDefaults() = StateSchema(characterDefaults().fields.dropLast(1) + listOf(
             StateField("built-in:action", "/正在做的事"),
             StateField("built-in:meals", "/饮食记录", kind = StateKind.List),
             StateField("built-in:items", "/随身物品", kind = StateKind.List),
@@ -71,12 +75,25 @@ internal data class StateSchema(val fields: List<StateField>) {
 
         fun decode(text: String): StateSchema {
             val rows = JSONArray(text)
-            return StateSchema((0 until rows.length()).map { index ->
+            val decoded = StateSchema((0 until rows.length()).map { index ->
                 val row = rows.getJSONObject(index)
                 StateField(row.getString("id"), row.getString("path"), StateScope.valueOf(row.getString("scope")),
                     StateKind.valueOf(row.getString("kind")), row.optBoolean("locked"))
             })
+            // A previously saved, unmodified preset should follow the new defaults.
+            // User-defined schemas (including deliberately empty ones) stay untouched.
+            return if (decoded == legacyCharacterDefaults()) characterDefaults() else decoded
         }
+    }
+
+    // Legacy snapshots use display names, whereas chapter deltas already use stable field IDs.
+    fun roleSnapshot(raw: String, includeOverview: Boolean = true): JSONObject {
+        val source = JSONObject(raw)
+        if (!source.has("动作") && fields.any { it.id == "built-in:action" && it.path == "/动作" } &&
+            fields.none { it.scope == StateScope.Role && it.path == "/正在做的事" }) {
+            source.optString("正在做的事").takeIf { it.isNotBlank() }?.let { source.put("动作", it) }
+        }
+        return projectState(source, if (includeOverview) forScope(StateScope.Role) else fields.filter { it.scope == StateScope.Role })
     }
 }
 

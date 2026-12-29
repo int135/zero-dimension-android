@@ -135,10 +135,10 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
             WorldRole(name = getString(1), persona = getString(2), id = getString(0))
         }
         val conversations = queryList(
-            "SELECT id,place,title,role_ids,created_tick,memory_cycle FROM scene_conversations WHERE copy_id=? ORDER BY rowid", args
+            "SELECT id,place,title,role_ids,created_tick,memory_cycle,role_fields FROM scene_conversations WHERE copy_id=? ORDER BY rowid", args
         ) {
             WorldConversation(getString(0), getString(1), getString(2),
-                if (isNull(3)) null else JSONArray(getString(3)).strings(), getLong(4), getLong(5))
+                if (isNull(3)) null else JSONArray(getString(3)).strings(), getLong(4), getLong(5), getString(6))
         }
         val visits = mutableListOf<WorldVisit>()
         val turns = mutableListOf<WorldTurn>()
@@ -228,8 +228,9 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
         val original = before.savedConversations.associateBy { it.id }
         after.savedConversations.filter { original[it.id] != it }.forEach { session ->
             writeConversation(after.id, session)
-            if (session.memoryCycle != (original[session.id]?.memoryCycle ?: 0L)) {
-                check(update("scene_conversations", values("memory_cycle" to session.memoryCycle),
+            val priorSession = original[session.id]
+            if (session.memoryCycle != (priorSession?.memoryCycle ?: 0L) || session.roleFields != priorSession?.roleFields) {
+                check(update("scene_conversations", values("memory_cycle" to session.memoryCycle, "role_fields" to session.roleFields),
                     "copy_id=? AND id=?", arrayOf(after.id, session.id)) == 1)
                 // 只重写含状态的回合，保留原文、角色、剧情引用和撤回顺序。
                 val prior = before.turns.associateBy { it.id }

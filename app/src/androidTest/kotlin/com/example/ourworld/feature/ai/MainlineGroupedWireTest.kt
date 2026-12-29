@@ -131,8 +131,8 @@ class MainlineGroupedWireTest {
                 【当前状态池】
                 当前状态以这里已确认的记录为准。
                 角色可用路径
-                /位置 文字、/穿着 文字、/身体状况 文字、/情绪 文字、/正在做的事 文字、/饮食记录 文字列表、/随身物品 文字列表
-                角色:林栀 {"位置":"图书馆","穿着":"蓝色校服","饮食记录":[]}
+                /位置 文字、/穿着 文字、/身体状况 文字、/情绪 文字、/动作 文字
+                角色:林栀 {"位置":"图书馆","穿着":"蓝色校服","身体状况":"健康","情绪":"平静","动作":"看窗外"}
             """.trimIndent()
             val messages = payload.getJSONArray("messages")
             assertEquals(listOf("system", "user", "assistant", "user"), (0 until messages.length()).map { messages.getJSONObject(it).getString("role") })

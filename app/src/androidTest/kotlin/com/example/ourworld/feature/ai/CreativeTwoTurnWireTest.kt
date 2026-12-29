@@ -75,7 +75,7 @@ class CreativeTwoTurnWireTest {
                             val source=sources.getJSONObject(i)
                             for((path,value,match) in listOf(
                                 Triple("/穿着","雨衣","小林穿上雨衣。"),
-                                Triple("/正在做的事","折纸鹤","小林正在折纸鹤。")
+                                Triple("/动作","折纸鹤","小林正在折纸鹤。")
                             )) {
                                 if(match in source.getString("assistantReply") ||
                                     match in source.optString("userScene")) generated[path]=value

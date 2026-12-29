@@ -348,26 +348,40 @@ internal class CreativeRepository(
                 val guard = StatePlanGuard(stateBaseline(thread), store.storyTail(copy.id, thread), cycle,
                     copy.recall, resetVersion, summariesEnabled, store.contactRevision(copy.id), store.plotCopy())
                 val work = store.prepareGeneratedState(copy.id, thread, guard)
-                emit(JSONObject().put("recoveryNotice", "正在生成当前角色状态…"))
-                val request = CurrentStateRequest(work.baseline, work.payload, fullSnapshot = true)
-                val capture = onStateDiagnostic?.let { StateJsonCapture() }
-                val changes = try {
-                    request.decode(model.generateStateJson(request, capture))
+                emit(JSONObject().put("recoveryNotice", "1/2 正在生成角色状态…"))
+                val request = CurrentStateRequest(work.baseline, work.payload)
+                var capture: StateJsonCapture? = null
+                var repaired = false
+                try {
+                    val changes = request.generate { outgoing ->
+                        if (outgoing.correction != null) {
+                            emit(JSONObject().put("recoveryNotice", "1/2 正在重新生成完整角色状态…"))
+                            if (store.prepareGeneratedState(copy.id, thread, guard) != work)
+                                throw ApiError(409, "角色设定或剧情资料已变化，请重新发送。")
+                            repaired = true
+                        }
+                        capture = onStateDiagnostic?.let { StateJsonCapture() }
+                        model.generateStateJson(outgoing, capture)
+                    }
+                    emit(JSONObject().put("recoveryNotice", "1/2 正在写入并核对角色状态…"))
+                    // Publish the cleanup handle even if cancellation races with the SQLite commit.
+                    withContext(NonCancellable) {
+                        attempt = store.stageGeneratedState(copy.id, thread, guard, work, changes)
+                    }
                 } catch (failure: Exception) {
                     capture?.let {
                         onStateDiagnostic?.invoke(it.result(
-                            if (failure is CancellationException) "本阶段已取消" else aiError(failure),
+                            (if (repaired) "重新生成后：" else "") +
+                                if (failure is CancellationException) "本阶段已取消" else aiError(failure),
                             accepted = false,
                         ))
                     }
                     throw failure
                 }
-                capture?.let { onStateDiagnostic?.invoke(it.result("JSON 校验通过", accepted = true)) }
-                // Publish the cleanup handle even if cancellation races with the SQLite commit.
-                withContext(NonCancellable) {
-                    attempt = store.stageGeneratedState(copy.id, thread, guard, work, changes)
-                }
-                emit(JSONObject().put("recoveryNotice", "角色状态已生成，正在生成正文…"))
+                capture?.let { onStateDiagnostic?.invoke(it.result(
+                    if (repaired) "重新生成后 JSON 校验通过，已写入本轮状态池" else "JSON 校验通过，已写入本轮状态池",
+                    accepted = true)) }
+                emit(JSONObject().put("recoveryNotice", "2/2 角色状态已写入，正在生成正文…"))
             }
             writeProse(text, thread, input, keepDraft, onStateProblem, attempt, boundary, summariesEnabled, resetVersion)
         } finally {
@@ -573,7 +587,7 @@ internal class CreativeRepository(
                         generated=generated)
                         .also { accepted = it }
                 }
-                emit(JSONObject().put("threadId", start.threadId))
+                emit(JSONObject().put("threadId", start.threadId).put("recoveryNotice", ""))
             }
             val part = if (freeform) chunk else chunk.take((CREATIVE_REPLY_LIMIT - answer.length).coerceAtLeast(0))
             answer.append(part)
@@ -608,17 +622,23 @@ internal class CreativeRepository(
         try {
             var finishReason: String? = null
             var refused = false
-            emit(JSONObject().put("recoveryNotice", ""))
             // 摘要生成可能耗时。等待期间若已关闭，不再把旧状态随请求发送。
             if(store.overviewReset().version!=resetVersion) throw ApiError(409,"剧情概要已清空，请重新发送")
             if (summariesEnabled && !autoOverview()) throw ApiError(409,"剧情概要已关闭，请重新发送")
             if (cycle != store.memoryCycle(copy.id)) throw ApiError(409, "角色记忆已切换，请重新发送")
             generated?.let{store.ensureGeneratedState(copy.id,thread,it)}
+            emit(JSONObject().put("recoveryNotice", if (memoryEnabled)
+                "2/2 角色状态已写入，正在等待剧情正文…" else "正在等待剧情正文…"))
             model.reply(messages,freeform=freeform,jsonOutput=false,
                 onRefusal={refused=true},onFinishReason={finishReason=it.lowercase()})
                 .catch{failure->
                     acceptProse(orphanOnly?.finish(interrupted=true).orEmpty())
                     flushProse()
+                    if (failure is ApiError && failure.status == 408) {
+                        val message = if (accepted == null) "等待剧情正文超时，输入已保留。"
+                            else "剧情正文接收超时，已收到的内容将保留为未完成回复。"
+                        throw ApiError(408, message + failure.message.orEmpty(), failure.issue)
+                    }
                     throw failure
                 }
                 .collect{chunk->acceptProse(orphanOnly?.accept(chunk) ?: chunk)}

@@ -13,7 +13,7 @@ class FullCurrentStateParserTest {
         StateOwner("fiction-"+index, name, StateScope.Role, StateSnapshot())
     }
     private val scene = StateOwner("fiction-scene","测试场景",StateScope.Scene,StateSnapshot())
-    private val defaults = StateSchema.characterDefaults()
+    private val defaults = StateSchema.legacyCharacterDefaults()
     private val frame = StateBaseline(defaults, owners)
     private fun set(owner:StateOwner, path:String, value:Any)=JSONObject()
         .put("target", owner.target).put("path",path).put("op","set").put("value",value)
@@ -83,7 +83,7 @@ class FullCurrentStateParserTest {
     @Test fun userReadableMissingErrorMatchesCurrentStateRequestOnlyInFullMode() {
         val ops=owners.flatMapIndexed { i,owner->values(owner,i) }
         val raw=packet(ops.dropLast(2))
-        val req=CurrentStateRequest(frame,"{}",fullSnapshot=true)
+        val req=CurrentStateRequest(frame,"{}")
         val error=try { req.decode(raw); fail("Incomplete response must reject"); null }
             catch(e:ApiError){ e }
         assertNotNull(error)
@@ -93,7 +93,7 @@ class FullCurrentStateParserTest {
         assertTrue(error.message!!.contains("/饮食记录"))
         assertTrue(error.message!!.contains("/随身物品"))
         assertTrue(error.message!!.contains("本轮尚未发送正文；输入已保留。"))
-        assertEquals(26,CurrentStateRequest(frame,"{}").decode(raw).size)
+        assertEquals(26,inspectCurrentStateChanges(raw,frame).plan!!.changes.size)
     }
 
     @Test fun fullSnapshotIncludesSharedFieldsOnceAndExcludesLockedDeletedImplicitFields() {
@@ -141,8 +141,8 @@ class FullCurrentStateParserTest {
             val commit=prepareCurrentStateCommit(empty,result,fullSnapshot=true)
             assertNull(commit.problem)
             assertTrue(commit.writes.isEmpty())
-            val native=JSONObject(currentStateSchema(empty,true)).getJSONObject("properties").getJSONObject("stateChanges")
-            assertEquals(0,native.getInt("minItems"));assertEquals(0,native.getInt("maxItems"))
+            val native=JSONObject(currentStateSchema(empty,true)).getJSONObject("properties").getJSONObject("states")
+            assertEquals(0,native.getJSONArray("required").length())
         }
         // Old malformed duplicate owner names must never become a successful no-field packet.
         val ambiguous=frame.copy(owners=listOf(owners[0], owners[0].copy(id="different-owner")))
@@ -179,7 +179,7 @@ class FullCurrentStateParserTest {
         assertTrue(prepareCurrentStateCommit(repeated,parsed(packet(nextOps),repeated),true).writes.isEmpty())
     }
 
-    @Test fun clearCountsAsCoveredButMealsRemainAppendOnlyAndDeduplicated() {
+    @Test fun clearCannotReplaceConcreteStateAndMealsRemainAppendOnly() {
         val owner=owners[0]
         val one=StateBaseline(defaults,listOf(owner))
         val initial=prepareCurrentStateCommit(one,parsed(packet(values(owner)),one),true).writes.single()
@@ -189,10 +189,12 @@ class FullCurrentStateParserTest {
             "/饮食记录"->set(owner,"/饮食记录",JSONArray(listOf("清水","茶","茶")))
             else->row
         } }
-        val updated=prepareCurrentStateCommit(stored,parsed(packet(clearAndDrink),stored),true)
+        assertEquals(StatePlanIssue.Placeholder, inspectFullCurrentStateChanges(packet(clearAndDrink), stored).issue)
+        val valid = clearAndDrink.map { if (it.getString("path")=="/正在做的事") set(owner,"/正在做的事","喝茶") else it }
+        val updated=prepareCurrentStateCommit(stored,parsed(packet(valid),stored),true)
         assertNull(updated.problem);assertEquals(1,updated.writes.size)
         val after=JSONObject(updated.writes.single().next)
-        assertFalse(after.has("正在做的事"))
+        assertEquals("喝茶",after.getString("正在做的事"))
         assertEquals(JSONArray(listOf("清水","茶")).toString(),after.getJSONArray("饮食记录").toString())
         val noAutomaticMealRemove=clearAndDrink.map{if(it.getString("path")=="/饮食记录") clear(owner,"/饮食记录") else it}
         val invalid=inspectFullCurrentStateChanges(packet(noAutomaticMealRemove),stored)
@@ -214,27 +216,72 @@ class FullCurrentStateParserTest {
         assertEquals(StatePlanIssue.Format,inspectFullCurrentStateChanges(wrongMarker,frame).issue)
     }
 
-    @Test fun exactApprovedNewMainlineAndUnchangedOldSceneWordingAndSchema() {
-        val main=CurrentStateRequest(frame,"{}",fullSnapshot=true).messages.first().text
-        val oldScene=CurrentStateRequest(frame,"{}").messages.first().text
-        assertEquals(APPROVED_HISTORY_EXTRACTION,FULL_CURRENT_STATE_RULE)
-        assertEquals(APPROVED_HISTORY_CONTRACT,FULL_CURRENT_STATE_PROTOCOL)
-        assertEquals(APPROVED_SCENE_EXTRACTION,CURRENT_STATE_RULE)
-        assertEquals(APPROVED_SCENE_CONTRACT,CURRENT_STATE_PROTOCOL)
-        assertEquals(1,main.lineSequence().count{it==APPROVED_HISTORY_EXTRACTION})
-        assertEquals(1,main.lineSequence().count{it==APPROVED_HISTORY_CONTRACT})
-        assertFalse(APPROVED_SCENE_EXTRACTION in main || APPROVED_SCENE_CONTRACT in main)
-        assertEquals(1,oldScene.lineSequence().count{it==APPROVED_SCENE_EXTRACTION})
-        assertEquals(1,oldScene.lineSequence().count{it==APPROVED_SCENE_CONTRACT})
-        assertFalse(APPROVED_HISTORY_EXTRACTION in oldScene || APPROVED_HISTORY_CONTRACT in oldScene)
-        assertEquals(main.substringAfter("【当前状态池】"),oldScene.substringAfter("【当前状态池】"))
-        val full=JSONObject(currentStateSchema(frame,true))
-        val sparse=JSONObject(currentStateSchema(frame))
-        val props=full.getJSONObject("properties").getJSONObject("stateChanges")
-        assertEquals(28,props.getInt("minItems"))
-        assertEquals(28,props.getInt("maxItems"))
-        props.remove("minItems");props.remove("maxItems")
-        assertEquals(sparse.toString(),full.toString())
-        assertFalse(full.getBoolean("additionalProperties"))
+    @Test fun oldPlaceholdersAreNotPresentedAsConfirmedFacts() {
+        val json = """{"位置":"未知","穿着":"白衬衫","随身物品":["不详","铅笔"]}"""
+        val prior = frame.copy(owners=listOf(owners.first().copy(snapshot=StateSnapshot(json))))
+        val system = CurrentStateRequest(prior,"{}").messages.first().text
+        val refs = system.substringAfter("【当前状态池】").substringBefore("【本轮输出格式】")
+        assertFalse("未知" in refs || "不详" in refs)
+        assertTrue("白衬衫" in refs && "铅笔" in refs)
+        assertTrue(EXISTING_STATE_RULE in refs)
+        assertFalse(EXISTING_STATE_RULE in CurrentStateRequest(frame,"{}").messages.first().text)
+        assertEquals(json, prior.owners.single().snapshot.json)
+    }
+
+    @Test fun initialConcreteSnapshotCleansUpLegacyMealPlaceholdersOnly() {
+        val json = """{"位置":"未知","饮食记录":["不详","红茶"]}"""
+        val owner = owners.first().copy(snapshot=StateSnapshot(json))
+        val prior = frame.copy(owners=listOf(owner))
+        val changes = parsed(packet(values(owner)), prior)
+        val result = prepareCurrentStateCommit(prior, changes, fullSnapshot=true)
+        val next = JSONObject(result.writes.single().next)
+        assertEquals("阅览室0", next.getString("位置"))
+        assertEquals("""["红茶","清水"]""", next.getJSONArray("饮食记录").toString())
+    }
+
+    @Test fun nativeAndRemoteTemplatesRequireEveryRoleAndFieldWithoutOperations() {
+        val main = CurrentStateRequest(frame,"{}").messages.first().text
+        assertEquals(APPROVED_HISTORY_EXTRACTION, FULL_CURRENT_STATE_RULE)
+        assertEquals(APPROVED_HISTORY_CONTRACT, FULL_CURRENT_STATE_PROTOCOL)
+        assertFalse("stateChanges" in main || "remove" in main)
+        val template = JSONObject(main.substringAfter("【本轮输出格式】")).getJSONObject("states")
+        val schema = JSONObject(currentStateSchema(frame,true)).getJSONObject("properties").getJSONObject("states")
+        assertEquals(4, schema.getJSONArray("required").length())
+        for (owner in owners) {
+            val target = schema.getJSONObject("properties").getJSONObject(owner.target)
+            assertEquals(7, target.getJSONArray("required").length())
+            assertFalse(target.getBoolean("additionalProperties"))
+            assertEquals(7, template.getJSONObject(owner.target).length())
+        }
+        val data = JSONObject()
+        for (owner in owners) data.put(owner.target, JSONObject().also { role ->
+            for (op in values(owner)) role.put(op.getString("path"), op.get("value"))
+        })
+        val raw = JSONObject().put("states", data).toString()
+        assertEquals(28, parsed(raw).size)
+        assertEquals(28, parsed(raw.replace("角色:", "角色：")).size)
+        assertEquals(StatePlanIssue.Duplicate, inspectFullCurrentStateChanges(
+            """{"states":{"角色:测试甲":{},"角色：测试甲":{}}}""", frame).issue)
+        for (text in listOf("未知", "未知地点", "（未知）", "位置未知", "尚不明确", "不详", "待定", "<文字>", "？？", "N/A")) {
+            val bad = raw.replace("平静", text)
+            assertEquals(StatePlanIssue.Placeholder, inspectFullCurrentStateChanges(bad, frame).issue)
+        }
+        assertEquals(StatePlanIssue.Placeholder, inspectFullCurrentStateChanges(raw.replace("笔记本","未知"), frame).issue)
+        assertEquals(StatePlanIssue.Duplicate, inspectFullCurrentStateChanges(
+            """{"states":{"角色:测试甲":{"位置":"门口","/位置":"书房"}}}""", frame).issue)
+    }
+
+    @Test fun screenshotSetShorthandIsTypedAndCannotOverrideAnotherValue() {
+        val ops = owners.flatMapIndexed { index, owner -> values(owner, index) }
+        ops.forEach { it.remove("op"); it.put("set", it.remove("value")) }
+        val changes = parsed(packet(ops))
+        assertEquals(28, changes.size)
+        assertEquals("阅览室0", changes.first().value)
+        ops[0].put("set", "未知")
+        assertEquals(StatePlanIssue.Placeholder, inspectFullCurrentStateChanges(packet(ops), frame).issue)
+        ops[0].put("value", "阅览室")
+        assertEquals(StatePlanIssue.Duplicate, inspectFullCurrentStateChanges(packet(ops), frame).issue)
+        val bad = changes.mapIndexed { i, row -> if (i == 0) row.copy(value="未知") else row }
+        assertNotNull(prepareCurrentStateCommit(frame, bad, true).problem)
     }
 }

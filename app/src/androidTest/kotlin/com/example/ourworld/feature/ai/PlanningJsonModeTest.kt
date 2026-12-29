@@ -184,7 +184,7 @@ class PlanningJsonModeTest {
                 f.repo.saveEditor(LocalAiEditor(thread,draft,CreativeInput()))
                 val error=runCatching{f.repo.ask(draft,thread,null).collect{}}.exceptionOrNull()
                 assertTrue(error is ApiError)
-                assertEquals(1,f.requests.size);assertExtractionWire(f.requests.single())
+                assertEquals(if (raw.isBlank()) 1 else 2, f.requests.size); f.requests.forEach(::assertExtractionWire)
                 assertEquals(2,f.repo.history(thread).size)
                 assertEquals(draft,f.repo.editor().draft)
             }
@@ -194,7 +194,7 @@ class PlanningJsonModeTest {
     @Test fun legacyLocalPlanCapturesStillParseButAreNotUsedForHistoryExtraction() {
         org.junit.Assume.assumeTrue("Requires two untouched local Qwen plan captures",
             InstrumentationRegistry.getArguments().getString("qwenDynamicPlanCapture")=="1")
-        val baseline=StateBaseline(StateSchema.characterDefaults(),listOf(
+        val baseline=StateBaseline(StateSchema.legacyCharacterDefaults(),listOf(
             StateOwner("fiction","林栀",StateScope.Role,StateSnapshot())))
         fun canonical(value:Any?):Any?=when(value) {
             is JSONObject -> value.keys().asSequence().sorted().associateWith { canonical(value.get(it)) }

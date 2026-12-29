@@ -5,6 +5,8 @@ import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.core.data.LocalModelClient
 import com.example.ourworld.feature.ai.CreativeStore
 import com.example.ourworld.feature.ai.generateStateJson
+import com.example.ourworld.feature.ai.state.StateSchema
+import com.example.ourworld.feature.ai.state.StateScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -184,6 +186,19 @@ internal class WorldRepository(
         return copy(place = destination, tick = event.tick, time = label, visits = visits + event)
     }
 
+    suspend fun saveRoleFields(expected: World, next: StateSchema) = update(expected.id) { world ->
+        world.checkExpected(expected.copy(mainline = world.mainline))
+        val session = world.activeConversation ?: throw ApiError(409, "请先选择会话。")
+        if (!world.memoryEnabled) throw ApiError(409, "请先开启角色记忆。")
+        if (!next.isValid() || next.fields.any { it.scope != StateScope.Role || it.locked })
+            throw ApiError(422, "请检查状态路径、重复字段或父子路径冲突。")
+        val previous = world.roleSchema
+        if (previous == next) return@update world
+        world.saveConversation(session.copy(roleFields = next.encode())).copy(
+            turns = world.turns.map { if (it.conversationId == session.id) it.remapRoleStates(previous, next) else it },
+        )
+    }
+
     // 开关仅属于当前会话。清掉各轮已保存的动态值，撤回时不会复活旧周期。
     suspend fun toggleMemory(expected: World) = update(expected.id) { world ->
         world.checkExpected(expected.copy(mainline = world.mainline))
@@ -246,9 +261,12 @@ internal class WorldRepository(
         // Apply deltas to this turn's view first. Persist them with the completed
         // response in the existing compare-and-commit transaction.
         val states = if (memoryEnabled) {
-            val staged = generateRoleStates(route)
-            currentCoroutineContext().ensureActive()
-            if (store.read().active != this) throw ApiError(409, "会话或角色已更改，请重新发送。")
+            suspend fun ensureCurrent() {
+                currentCoroutineContext().ensureActive()
+                if (store.read().active != this) throw ApiError(409, "会话或角色已更改，请重新发送。")
+            }
+            val staged = generateRoleStates(route, ::ensureCurrent)
+            ensureCurrent()
             staged
         } else emptyMap()
         val request = request(text, target, route.online, continuation, splitInput, states, speakers) {

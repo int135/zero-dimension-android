@@ -13,7 +13,7 @@ class RoleMemoryCycleTest {
 
     // 复现正常回复后仍显示上轮穿着和任务：计划、对白、坏字段不能吞掉其他事实。
     @Test fun mixedSentencesUpdateOnlyConfirmedActions() {
-        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(), listOf(
             StateOwner("a","小林",StateScope.Role,StateSnapshot("""{"穿着":"蓝色风衣","正在做的事":"画地图"}""")),
             StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
         val scene = "小林换上红色夹克，然后喝了热牛奶，开始折纸。小雨换上白色衬衫，准备吃蛋糕。"
@@ -30,7 +30,7 @@ class RoleMemoryCycleTest {
     }
 
     @Test fun separateParenthesizedActionsAndDoNotStoreInstructions() {
-        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(),listOf(
             StateOwner("a","小林",StateScope.Role,StateSnapshot())))
         val scene = "小林喝了热牛奶。简短回应。"
         val reply = "（换上红色夹克，喝了一口热牛奶）……（开始折纸）"
@@ -45,7 +45,7 @@ class RoleMemoryCycleTest {
     }
 
     @Test fun paraphrasedQuotesNeedRealActionsAndAnUnambiguousOwner() {
-        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(), listOf(
             StateOwner("a","小林",StateScope.Role,StateSnapshot()),
             StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
         val reply = "小林走到柜前，换上了那件明黄色的雨衣。他拿起糯米糕，轻轻咬了一口。吃完后，他拿起收音机，开始仔细地进行维修。"
@@ -64,7 +64,7 @@ class RoleMemoryCycleTest {
     }
 
     @Test fun invalidMetadataDoesNotBlockIndependentConfirmedFields() {
-        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(), listOf(
             StateOwner("a","小林",StateScope.Role,StateSnapshot()),
             StateOwner("b","小雨",StateScope.Role,StateSnapshot())))
         val body = "小林走到港口。小林喝了热茶。小雨走进车站。"
@@ -82,7 +82,7 @@ class RoleMemoryCycleTest {
     }
 
     @Test fun reactionsKeepOngoingWorkButNewTasksReplaceIt() {
-        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(),listOf(
             StateOwner("lin","小林",StateScope.Role,StateSnapshot("""{"正在做的事":"画纸鸢","穿着":"围裙"}"""))))
         val reaction = "（停下笔，望向窗外）雨下起来了。"
         val glance = StateChange("角色：小林","set","/正在做的事","望向窗外",reaction)
@@ -107,7 +107,7 @@ class RoleMemoryCycleTest {
     }
 
     @Test fun namedRoleAnswersKeepOverlappingNamesAndThePlayerSeparate() {
-        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(), listOf(
             StateOwner("a", "林安", StateScope.Role, StateSnapshot("""{"穿着":"灰毛衣"}""")),
             StateOwner("b", "林安然", StateScope.Role, StateSnapshot("""{"穿着":"白外套"}"""))))
         val question = requireNotNull(frame.roleAnswer("林安然，你穿了啥？", "林安走进来。"))
@@ -122,7 +122,7 @@ class RoleMemoryCycleTest {
 
     @Test fun immediateQuestionUsesNewOutfitWithoutMutatingTheOldSnapshot() {
         val old = StateSnapshot("""{"穿着":"灰毛衣","饮食记录":["茶"],"正在做的事":"画画"}""")
-        val frame = StateBaseline(StateSchema.characterDefaults(),listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(),listOf(
             StateOwner("a","小林",StateScope.Role,old),
             StateOwner("b","小雨",StateScope.Role,StateSnapshot("""{"穿着":"白外套"}"""))))
         val query = requireNotNull(frame.stateInquiry("小林，你穿了啥，正在干嘛？",
@@ -149,7 +149,7 @@ class RoleMemoryCycleTest {
 
     @Test fun brokenUpdatesCannotDiscardExplicitFactsOrLeakIntoProse() {
         val scene = "小林穿着绿外套。小林吃了面。小林正在修钟。"
-        val frame = StateBaseline(StateSchema.characterDefaults(), listOf(
+        val frame = StateBaseline(StateSchema.legacyCharacterDefaults(), listOf(
             StateOwner("lin","小林",StateScope.Role,StateSnapshot())))
         val packet = """{"stateChanges":[{"target":"小林","path":"/穿着","op":"set","value":"黑衬衣"}]}"""
         val parser = StateResponseParser(online=true)
@@ -228,16 +228,19 @@ class RoleMemoryCycleTest {
             val role = store.saveCharacter(id, null, "小林", "学生")!!
             store.saveCharacter(id, null, "小白", "老师")
             val requests = mutableListOf<WorldRequest>()
-            var nextState = """{"stateChanges":[
-                {"target":"角色:小林","path":"/穿着","op":"set","value":"白衬衣"},
-                {"target":"角色:小白","path":"/穿着","op":"set","value":"红外套"}
-            ]}"""
+            var nextState = """{"states":{
+                "角色:小林":{"/位置":"门口","/穿着":"白衬衣","/身体状况":"健康","/情绪":"开心","/动作":"招手"},
+                "角色:小白":{"/位置":"窗边","/穿着":"红外套","/身体状况":"健康","/情绪":"平静","/动作":"喝茶"}
+            }}"""
             var prose = """{"replies":[{"name":"小林","text":"我喝了牛奶。"}],"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"错误覆盖"}]}"""
             val model = object : WorldModel {
                 override val online = false
                 override suspend fun complete(request: WorldRequest): String {
                     requests += request
-                    return if (request.generation != null) nextState else prose
+                    val generation = request.generation ?: return prose
+                    if ("角色:未知" in nextState || org.json.JSONObject(nextState).has("states")) return nextState
+                    return fixtureCompleteExtractionText(generation.baseline,
+                        org.json.JSONObject(nextState).getJSONArray("stateChanges"))
                 }
             }
             val repo = WorldRepository(WorldDatabase(store)) { model }
@@ -251,12 +254,17 @@ class RoleMemoryCycleTest {
             val other = load().roles.single { it.name=="小白" }
             assertEquals(2, requests.size)
             val stateWire = requests.first().messages.joinToString { it.text }
-            assertTrue(CURRENT_STATE_RULE in stateWire && "学生" in stateWire && "老师" in stateWire)
+            assertTrue(FULL_CURRENT_STATE_RULE in stateWire && "学生" in stateWire && "老师" in stateWire)
             assertFalse("绿外套" in stateWire || "evidence" in stateWire)
             assertTrue("白衬衣" in requests.last().messages.last().text)
             assertFalse("stateChanges" in requests.last().messages.first().text)
             assertTrue("红外套" in load().currentState(other.id))
             assertTrue("白衬衣" in load().currentState(role.id))
+            val five = load().roleSchema
+            assertEquals(listOf("/位置","/穿着","/身体状况","/情绪","/动作"), five.fields.map { it.path })
+            repo.saveRoleFields(load(), StateSchema(five.fields + StateField("extra","/饮食记录",kind=StateKind.List)))
+            assertEquals(6,load().roleSchema.fields.size)
+            assertTrue("招手" in load().currentState(role.id))
             nextState = """{"stateChanges":[
                 {"target":"角色:小林","path":"/穿着","op":"set","value":"绿外套"},
                 {"target":"角色:小林","path":"/饮食记录","op":"set","value":["牛奶"]},
@@ -313,6 +321,12 @@ class RoleMemoryCycleTest {
             assertTrue(runCatching { repo.send(id, "输入保留") }.isFailure)
             assertEquals(17, requests.size)
             assertEquals(before, load())
+            nextState = """{"states":{"角色:小林":{"/穿着":"未知"}}}"""
+            assertTrue(runCatching { repo.send(id, "不允许半包进入正文") }.isFailure)
+            assertEquals(19, requests.size)
+            assertTrue(requests.takeLast(2).all { it.generation != null })
+            assertTrue(STATE_REPAIR_RULE in requests.last().messages.first().text)
+            assertEquals(before, load())
             nextState = """{"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"黑衣"}]}"""
             prose = "{}"
             assertTrue(runCatching { repo.send(id, "小林现在穿什么？", "小林") }.isFailure)
@@ -321,7 +335,7 @@ class RoleMemoryCycleTest {
             repo.toggleMemory(load())
             prose = """{"replies":[{"name":"小林","text":"知道了。"}]}"""
             repo.send(id, "正常发送")
-            assertEquals(20, requests.size)
+            assertEquals(22, requests.size)
             assertNull(requests.last().generation)
             assertTrue(load().localTurns.last().roleStates.isEmpty())
         } finally {

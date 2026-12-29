@@ -59,6 +59,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -460,8 +461,20 @@ internal fun Chat(
                 }
             } else Text(problem, color = MaterialTheme.colorScheme.error)
         }
-        (recoveryNotice ?: memoryNotice)?.let { notice ->
-            Text(notice, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val phase = recoveryNotice
+        (phase ?: memoryNotice)?.let { notice ->
+            var seconds by remember(phase) { mutableStateOf(0L) }
+            LaunchedEffect(phase) {
+                if (phase != null) {
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    while (true) {
+                        delay(1_000)
+                        seconds = (android.os.SystemClock.elapsedRealtime() - started) / 1_000
+                    }
+                }
+            }
+            Text(if (seconds > 0) "$notice 已等待 $seconds 秒" else notice,
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val lastUser = messages.lastOrNull { it.role == "user" && it.id != null }
         if (lastUser != null && request == null) {

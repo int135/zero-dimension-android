@@ -69,7 +69,7 @@ data class WorldConversation(
     val roleIds: List<String>?,
     val createdTick: Long,
     val memoryCycle: Long = 0, // 奇数开启，偶数关闭。旧请求不能写入下一次开启的会话。
-
+    internal val roleFields: String? = null, // null 跟随默认字段，空数组表示用户已移除所有字段。
 )
 
 internal fun sceneDefaultId(place: String) = "default:" + place

@@ -24,9 +24,10 @@ class CharacterStateTest {
         val schema = baseline.schema
         assertTrue(schema.isValid())
         assertEquals(schema, StateSchema.characterDefaults())
-        assertEquals(listOf("/位置", "/穿着", "/身体状况", "/情绪", "/正在做的事", "/饮食记录", "/随身物品"),
+        assertEquals(listOf("/位置", "/穿着", "/身体状况", "/情绪", "/动作"),
             schema.fields.map { it.path })
-        assertEquals(StateKind.List, schema.fields.last().kind)
+        assertTrue(schema.fields.all { it.kind == StateKind.Text })
+        assertEquals("built-in:action", schema.fields.last().id)
         assertTrue(schema.fields.none { it.locked })
         assertTrue(schema.forScope(StateScope.Role).single { it.id == "overview" }.locked)
         assertTrue(schema.forScope(StateScope.Scene).isEmpty())

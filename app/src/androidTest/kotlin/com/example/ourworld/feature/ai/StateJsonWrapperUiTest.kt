@@ -37,8 +37,7 @@ class StateJsonWrapperUiTest {
     private val reply="测试甲合上书。"
     private val expected=names.associateWith { name ->
         JSONObject().put("位置","测试地点-"+name).put("穿着","测试外套-"+name)
-            .put("身体状况","正常").put("情绪","平静").put("正在做的事","读书")
-            .put("饮食记录",JSONArray(listOf("清水"))).put("随身物品",JSONArray(listOf("笔记本")))
+            .put("身体状况","正常").put("情绪","平静").put("动作","读书")
     }
     private val changes=JSONArray().also{ out ->
         for((name,state) in expected) for(field in state.keys()) out.put(JSONObject()
@@ -50,20 +49,20 @@ class StateJsonWrapperUiTest {
         is JSONArray -> (0 until value.length()).map{canonical(value.get(it))}
         else -> value
     }
-    @Test fun fourRolesTwentyEightFieldsWithEchoedRootMarker() {
+    @Test fun fourRolesTwentyFieldsWithEchoedRootMarker() {
         val legacy=InstrumentationRegistry.getArguments().getString("expectLegacyRejection")=="1"
         exercise(wrapped, !legacy, if(legacy)"old" else "fixed")
     }
-    @Test fun unmarkedTwentyEightFieldsStillWork() {
+    @Test fun unmarkedTwentyFieldsStillWork() {
         exercise(JSONObject().put("stateChanges",changes).toString(2),true,"unmarked")
     }
-    @Test fun wrongMarkerStillBlocksAllTwentyEightFields() {
+    @Test fun wrongMarkerStillBlocksAllTwentyFields() {
         exercise(JSONObject(wrapped).put("type","json_schema").toString(2),false,"wrong-type")
     }
-    @Test fun markedPacketWithExtraRootKeyStillBlocksAllTwentyEightFields() {
+    @Test fun markedPacketWithExtraRootKeyStillBlocksAllTwentyFields() {
         exercise(JSONObject(wrapped).put("notes","虚构额外字段").toString(2),false,"extra-notes")
     }
-    @Test fun markedPacketWithOneInvalidValueNeverPartiallyWritesTwentySevenOthers() {
+    @Test fun markedPacketWithOneInvalidValueNeverPartiallyWritesNineteenOthers() {
         val packet=JSONObject(wrapped)
         val operations=packet.getJSONArray("stateChanges")
         operations.getJSONObject(operations.length()-1).put("value",true)
@@ -75,7 +74,7 @@ class StateJsonWrapperUiTest {
         operations.put(JSONObject(operations.getJSONObject(0).toString()))
         exercise(packet.toString(2),false,"duplicate","存在重复目标与字段或重复键")
     }
-    @Test fun markedPacketMissingOneFieldBlocksAllTwentySevenOthers() {
+    @Test fun markedPacketMissingOneFieldBlocksAllNineteenOthers() {
         val packet=JSONObject(wrapped)
         val operations=packet.getJSONArray("stateChanges")
         val missing=operations.getJSONObject(operations.length()-1)
@@ -85,11 +84,11 @@ class StateJsonWrapperUiTest {
     }
     @Test fun markedEmptyArrayCannotInitializeWritableRoles() {
         exercise(JSONObject(wrapped).put("stateChanges",JSONArray()).toString(2),false,
-            "missing-all","缺少必填状态字段 28 项")
+            "missing-all","缺少必填状态字段 20 项")
     }
     private fun exercise(raw:String,accept:Boolean,label:String,
                          expectedError:String="JSON 格式或字段结构不符合协议") {
-        assertEquals(28,changes.length())
+        assertEquals(20,changes.length())
         val nonce=UUID.randomUUID().toString()
         val dir=File(base.cacheDir,"wrapper-ui-"+nonce).also{check(it.mkdir())}
         val context=object:ContextWrapper(base){
@@ -164,7 +163,8 @@ class StateJsonWrapperUiTest {
         proof.put("history",JSONArray(history.map{it.text}))
         val editor=runBlocking{store.editor(copy.id).creativeInput.dialogue}
         proof.put("draft",editor)
-        assertEquals(if(accept)2 else 1,requests.size)
+        assertEquals(if(label=="duplicate") 1 else 2,requests.size)
+        if (!accept) assertTrue(requests.all { it.fixtureIsExtraction() })
         if(accept){
             assertNotNull(thread)
             assertEquals(canonical(JSONObject(expected)),canonical(state))

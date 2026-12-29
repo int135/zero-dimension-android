@@ -10,6 +10,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -61,6 +64,7 @@ internal class ApiChat(
         }
         val bytes = payload.toString().toByteArray()
         val evidence = ResponseEvidence()
+        val idleMillis = timeoutMillis.coerceIn(1_000, 180_000)
         try {
             val secret = token()
             currentCoroutineContext().ensureActive()
@@ -70,17 +74,31 @@ internal class ApiChat(
                 val cleanup = launch(start = CoroutineStart.UNDISPATCHED) {
                     try { awaitCancellation() } finally { runCatching { connection.disconnect() } }
                 }
+                // Socket timeouts restart on every byte, including SSE heartbeats and
+                // hidden reasoning. Only public text should extend the generation wait.
+                // A failed child cancels this scope and triggers cleanup even in readLine().
+                val lastProgress = AtomicLong(System.nanoTime())
+                val deadline = launch(start = CoroutineStart.UNDISPATCHED) {
+                    while (true) {
+                        val elapsed = (System.nanoTime() - lastProgress.get()) / 1_000_000L
+                        val remaining = idleMillis - elapsed
+                        if (remaining <= 0) throw SocketTimeoutException()
+                        delay(remaining)
+                    }
+                }
                 try {
                     connection.apply {
                         requestMethod = "POST"
                         instanceFollowRedirects = false
                         useCaches = false
                         connectTimeout = 15_000
-                        readTimeout = timeoutMillis.coerceIn(1_000, 180_000)
+                        readTimeout = idleMillis
                         doOutput = true
                         setFixedLengthStreamingMode(bytes.size)
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
                         setRequestProperty("Accept", if(streaming) "text/event-stream, application/json" else "application/json")
+                        // Do not let gzip buffer a short stream until the next compressed block.
+                        if (streaming) setRequestProperty("Accept-Encoding", "identity")
                         setRequestProperty("Authorization", "Bearer $secret")
                     }
                     currentCoroutineContext().ensureActive()
@@ -91,10 +109,18 @@ internal class ApiChat(
                     evidence.http = status
                     onPublicReply?.invoke(PublicReplyObservation.Http(status))
                     if (status !in 200..299) throw serviceError(status, connection)
-                    LimitedResponse(connection.inputStream).bufferedReader(Charsets.UTF_8).use { reader ->
-                        parse(reader, evidence, onPublicReply) { emit(it) }
+                    val input = connection.inputStream
+                    val body = if (streaming && connection.contentEncoding.equals("gzip", ignoreCase = true))
+                        GZIPInputStream(input) else input
+                    LimitedResponse(body).bufferedReader(Charsets.UTF_8).use { reader ->
+                        parse(reader, evidence, onPublicReply) { event ->
+                            currentCoroutineContext().ensureActive()
+                            if (event is ApiEvent.Text && event.value.isNotBlank()) lastProgress.set(System.nanoTime())
+                            emit(event)
+                        }
                     }
                 } finally {
+                    deadline.cancel()
                     cleanup.cancel()
                 }
             }
@@ -105,7 +131,9 @@ internal class ApiChat(
             // Never relay a service error body, token, URL, or lower-level exception message.
             val problem = when (failure) {
                 is ApiError -> failure
-                is SocketTimeoutException -> evidence.interrupted(408, "API 请求超时。")
+                is SocketTimeoutException -> evidence.interrupted(408,
+                    if (evidence.http in 200..299) "API 长时间未返回新的有效内容，已停止等待。"
+                    else "API 请求超时。")
                 is SSLException -> evidence.interrupted(503, "API 的 HTTPS 连接发生错误。")
                 is IOException -> evidence.interrupted(503, "API 连接中断。")
                 is JSONException -> malformed()

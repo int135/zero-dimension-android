@@ -38,6 +38,7 @@ import org.json.JSONObject
 @Composable
 internal fun CreativeStateSchemaDialog(
     schema: StateSchema, working: Boolean, error: String?, onClose: () -> Unit, onSave: (StateSchema) -> Unit,
+    rolesOnly: Boolean = false,
 ) {
     var draft by remember(schema) { mutableStateOf(schema.fields) }
     fun update(field: StateField) {
@@ -50,9 +51,10 @@ internal fun CreativeStateSchemaDialog(
         text = {
             LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Text("每条路径声明一个字段，例如 /外观/衣物。你可以指定角色或共享场景，锁定字段由用户手动填写。")
+                    Text(if (rolesOnly) "仅调整当前会话的角色字段。每条路径对应一个字段，例如 /随身物品。"
+                        else "每条路径声明一个字段，例如 /外观/衣物。你可以指定角色或共享场景，锁定字段由用户手动填写。")
                     if (schema.fields.any { previous -> draft.none { it.id == previous.id } }) {
-                        Text("保存后会移除已删除字段的当前值。", color = MaterialTheme.colorScheme.error)
+                        Text(if (rolesOnly) "保存后会移除本会话各轮中已删除字段的值。" else "保存后会移除已删除字段的当前值。", color = MaterialTheme.colorScheme.error)
                     }
                     TextButton(enabled = !working && draft.size < 24, onClick = {
                         draft = listOf(StateField(UUID.randomUUID().toString(), "")) + draft
@@ -62,13 +64,13 @@ internal fun CreativeStateSchemaDialog(
                     OutlinedTextField(value = field.path, onValueChange = { update(field.copy(path = it)) },
                         label = { Text("状态路径") }, singleLine = true, enabled = !working, modifier = Modifier.fillMaxWidth())
                     Row {
-                        TextButton(enabled = !working, onClick = {
+                        if (!rolesOnly) TextButton(enabled = !working, onClick = {
                             update(field.copy(scope = if (field.scope == StateScope.Role) StateScope.Scene else StateScope.Role))
                         }) { Text(if (field.scope == StateScope.Role) "角色" else "场景") }
                         TextButton(enabled = !working, onClick = {
                             update(field.copy(kind = StateKind.entries[(field.kind.ordinal + 1) % StateKind.entries.size]))
                         }) { Text(field.kind.title) }
-                        TextButton(enabled = !working, onClick = { update(field.copy(locked = !field.locked)) }) {
+                        if (!rolesOnly) TextButton(enabled = !working, onClick = { update(field.copy(locked = !field.locked)) }) {
                             Text(if (field.locked) "仅手动" else "可自动")
                         }
                         AiToolButton(R.drawable.ic_ai_delete, "移除字段", !working, { draft = draft.filterNot { it.id == field.id } })
@@ -80,7 +82,10 @@ internal fun CreativeStateSchemaDialog(
         dismissButton = { TextButton(enabled = !working, onClick = onClose) { Text("取消") } },
         confirmButton = {
             TextButton(enabled = !working && draft.all { it.path.isNotBlank() }, onClick = {
-                onSave(StateSchema(draft.map { it.copy(path = it.path.trim()) }))
+                onSave(StateSchema(draft.map { field ->
+                    val path = field.path.trim()
+                    field.copy(path = if (path.startsWith('/')) path else "/$path")
+                }))
             }) { Text("保存") }
         },
     )
@@ -105,7 +110,7 @@ internal fun CreativeStateValuesDialog(
     val busy = working || generating
     val fields = baseline.schema.forScope(owner.scope)
         // 有细分字段时，不再额外展示空的旧概述；已有概述仍可查看、校正。
-        .filterNot { onGenerate == null && it.id == "overview" && it.locked && initial.stateValue(it.path) == null }
+        .filterNot { it.id == "overview" && initial.stateValue(it.path) == null && it.path !in edits }
         .sortedBy { it.id == "overview" }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },

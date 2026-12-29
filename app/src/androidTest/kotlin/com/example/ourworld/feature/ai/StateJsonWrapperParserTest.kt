@@ -11,7 +11,7 @@ class StateJsonWrapperParserTest {
     private val owners = listOf("甲同学", "乙同学", "丙同学", "丁同学").mapIndexed { index, name ->
         StateOwner("fiction-${index}", name, StateScope.Role, StateSnapshot())
     }
-    private val defaults = StateSchema.characterDefaults()
+    private val defaults = StateSchema.legacyCharacterDefaults()
     private val baseline = StateBaseline(defaults, owners)
     private fun op(owner: StateOwner = owners.first(), path: String = "/穿着",
                    value: Any = "灰色外套") = JSONObject().put("target", owner.target)
@@ -193,7 +193,7 @@ class StateJsonWrapperParserTest {
         assertEquals("stateChanges", schema.getJSONArray("required").getString(0))
         val emptySchema = JSONObject(currentStateSchema(baseline.copy(schema = StateSchema(emptyList()))))
         assertEquals(0, emptySchema.getJSONObject("properties").getJSONObject("stateChanges").getInt("maxItems"))
-        assertEquals(APPROVED_SCENE_EXTRACTION, CURRENT_STATE_RULE)
-        assertEquals(APPROVED_SCENE_CONTRACT, CURRENT_STATE_PROTOCOL)
+        assertEquals(APPROVED_HISTORY_EXTRACTION, FULL_CURRENT_STATE_RULE)
+        assertEquals(APPROVED_HISTORY_CONTRACT, FULL_CURRENT_STATE_PROTOCOL)
     }
 }

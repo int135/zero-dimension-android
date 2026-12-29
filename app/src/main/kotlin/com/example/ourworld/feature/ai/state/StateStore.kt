@@ -61,7 +61,7 @@ internal object StateStore {
                 LEFT JOIN creative_character_states s ON s.character_id=c.id WHERE c.copy_id=? ORDER BY c.rowid""",
             arrayOf(copy),
         ) {
-            val before = if (!isNull(3)) StateSnapshot(getString(3), getLong(4)) else {
+            val before = if (!isNull(3)) StateSnapshot(schema.roleSnapshot(getString(3)).toString(), getLong(4)) else {
                 // 旧概述与自定义值作为初始状态读取。实际写入后不再回退到旧记忆。
                 val memory = CreativeCharacterMemory.decode(getString(2))
                 val initial = JSONObject()

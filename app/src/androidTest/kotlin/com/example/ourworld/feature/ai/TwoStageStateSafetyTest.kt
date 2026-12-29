@@ -193,7 +193,7 @@ class TwoStageStateSafetyTest {
             f.stageOne = f.complete(null,
                 change("角色:林栀", "/穿着", "白衬衣"),
                 change("角色:叶舟", "/穿着", "蓝毛衣"),
-                change("角色:叶舟", "/随身物品", JSONArray().put("纸船")))
+                change("角色:叶舟", "/动作", "折纸船"))
             val thread = f.send("本轮未完成的场景")
             f.extractRequests().single().fixtureAssertExtractionRequest()
             val payload = f.payload()
@@ -202,9 +202,50 @@ class TwoStageStateSafetyTest {
             val states = f.repo.stateBaseline(thread).owners.associate { it.name to JSONObject(it.snapshot.json) }
             assertEquals("白衬衣", states.getValue("林栀").getString("穿着"))
             assertEquals("蓝毛衣", states.getValue("叶舟").getString("穿着"))
-            assertEquals("纸船", states.getValue("叶舟").getJSONArray("随身物品").getString(0))
+            assertEquals("折纸船", states.getValue("叶舟").getString("动作"))
+            assertTrue(states.values.all { it.length() == 5 })
             val prose = f.requests.last().fixtureSystem()
             assertTrue("白衬衣" in prose && "蓝毛衣" in prose && "纸船" in prose)
+        }
+    }
+
+    @Test fun unknownOrMalformedPacketGetsOneFullReplacementBeforeAnyWrite() = runBlocking {
+        for (first in listOf(
+            """{"stateChanges":[{"target":"角色:林栀","path":"/计数","set":9},{"target":"角色:林栀","path":"/地点","set":"未知"}]}""",
+            """{"bad":"PRIVATE_PACKET"}""",
+            """{"states":{"角色:林栀":{"/计数":9}}}"""
+        )) Fixture().use { f ->
+            f.initialize()
+            f.stageOne = first
+            var called = 0
+            f.onPlan = {
+                if (++called == 2) {
+                    assertEquals("{}",runBlocking { f.state() }.toString())
+                    assertTrue(STATE_REPAIR_RULE in f.requests.last().fixtureSystem())
+                    assertFalse("PRIVATE_PACKET" in f.requests.last().toString())
+                    f.stageOne = """{"states":{"角色:林栀":{"/地点":"木桥北端","/计数":3}}}"""
+                }
+            }
+            f.onProse = {
+                assertEquals(3,runBlocking { f.state() }.getInt("计数"))
+                assertTrue("木桥北端" in f.requests.last().fixtureSystem())
+            }
+            val thread = f.send("继续")
+            assertEquals(3, f.requests.size)
+            assertEquals("木桥北端", f.state(thread).getString("地点"))
+        }
+    }
+
+    @Test fun repeatedUnknownNeverReachesProseOrHistory() = runBlocking {
+        Fixture().use { f ->
+            f.initialize()
+            f.stageOne = """{"states":{"角色:林栀":{"/地点":"未知","/计数":5}}}"""
+            val error = runCatching { f.send("等一下") }.exceptionOrNull()
+            assertTrue(error is ApiError && "占位" in error.message.orEmpty())
+            assertEquals(2,f.requests.size)
+            assertEquals(2,f.extractRequests().size)
+            assertEquals("{}",f.state().toString())
+            assertTrue(f.store.threads(f.copy.id).isEmpty())
         }
     }
 
@@ -252,14 +293,14 @@ class TwoStageStateSafetyTest {
             assertEquals(422,error?.status)
             assertTrue(error?.message.orEmpty().contains("缺少必填状态字段 1 项"))
             assertTrue(error?.message.orEmpty().contains("角色:林栀 /地点"))
-            assertEquals(3,f.requests.size)
+            assertEquals(4,f.requests.size)
             assertEquals(before,f.repo.stateBaseline(thread));assertEquals(oldHistory,f.repo.history(thread))
             assertEquals(draft,f.repo.editor().draft)
             f.stageOne=f.complete(thread,change(value=2))
             f.stageTwo="继续读书。";f.send(draft,thread)
             assertEquals(2,f.state(thread).getInt("计数"))
             assertEquals("图书馆",f.state(thread).getString("地点"))
-            assertEquals(5,f.requests.size)
+            assertEquals(6,f.requests.size)
         }
     }
 
@@ -327,7 +368,7 @@ class TwoStageStateSafetyTest {
             f.stageOne=packet;f.stageOneReason=reason
             val error=runCatching{f.repo.ask(draft,null,null).collect{}}.exceptionOrNull()
             assertTrue(error is ApiError)
-            assertEquals(1,f.requests.size)
+            assertEquals(if ("不是数字" in packet) 2 else 1, f.requests.size)
             assertTrue(f.store.threads(f.copy.id).isEmpty())
             assertEquals("{}",f.state().toString())
             assertEquals(draft,f.repo.editor().draft)
@@ -500,9 +541,8 @@ class TwoStageStateSafetyTest {
     @Test fun zeroOrReadOnlyFieldsStillRequireStructuredEmptyStateAndMemoryOffOneRequest()=runBlocking{
         for(fields in listOf(StateSchema(emptyList()),StateSchema(listOf(locked))))Fixture().use{f->
             f.initialize(fields)
-            val native=JSONObject(currentStateSchema(f.repo.stateBaseline(null),fullSnapshot=true)).getJSONObject("properties").getJSONObject("stateChanges")
-            assertEquals(0,native.getInt("maxItems"))
-            assertEquals(0,native.getInt("minItems"))
+            val native=JSONObject(currentStateSchema(f.repo.stateBaseline(null),fullSnapshot=true)).getJSONObject("properties").getJSONObject("states")
+            assertEquals(0,native.getJSONArray("required").length())
             f.stageOne=extraction()
             f.send("继续")
             assertEquals(2,f.requests.size)
@@ -590,9 +630,7 @@ class TwoStageStateSafetyTest {
             // These are explicit synthetic, complete snapshots used only to capture actual wire.
             f.stageOne=f.complete(thread,change(path="/穿着",value=if(old)"白色针织衫" else "浅蓝校服"),
                 change(path="/位置",value="图书馆"),change(path="/身体状况",value="健康"),
-                change(path="/情绪",value="平静"),change(path="/正在做的事",value=if(old)"整理书包" else "读书"),
-                change(path="/饮食记录",value=if(old)JSONArray().put("苹果") else JSONArray()),
-                change(path="/随身物品",value=JSONArray().put("书包")))
+                change(path="/情绪",value="平静"),change(path="/动作",value=if(old)"整理书包" else "读书"))
             f.stageTwo="林栀微笑着看向我。"
             val first=CreativeInput(true,"",if(old)"我们继续散步吧。" else "你好，今天过得怎么样？")
             f.repo.ask(first.message(),thread,first).collect{}
@@ -656,7 +694,7 @@ class TwoStageStateSafetyTest {
                 val priorRequests=f.requests.size
                 val error=runCatching{f.repo.ask(draft,thread,null).collect{}}.exceptionOrNull()
                 assertTrue((error as? ApiError)?.message.orEmpty().contains("缺少必填状态字段"))
-                assertEquals(priorRequests+1,f.requests.size)
+                assertEquals(priorRequests+2,f.requests.size)
                 assertEquals(before,f.repo.stateBaseline(thread))
                 assertEquals(draft,f.repo.editor().draft)
                 return@use
@@ -699,6 +737,34 @@ class TwoStageStateSafetyTest {
     }
 
     /** Original current-model responses are never supplemented by the fixture. */
+    @Test fun concreteQwenBlankAndJsonModeReplay()=runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("fullStateQwenReplay")=="1")
+        for (case in listOf("blank","online")) Fixture().use { f ->
+            fun capture(kind:String) = JSONObject(File(base.cacheDir,"full-qwen-$case-state-$kind.json").readText())
+            if (case=="blank") f.store.saveCharacter(f.copy.id,null,"林栀","")
+            else for (name in listOf("测试甲","测试乙","测试丙","测试丁"))
+                f.store.saveCharacter(f.copy.id,null,name,"虚构中性测试角色，仅验证状态包结构。")
+            f.store.setStateEnabled(f.copy.id,true)
+            f.stageOne=capture("response").getJSONObject("message").getString("content")
+            f.stageOneReason=capture("response").getString("done_reason")
+            f.onProse={
+                val frame=runBlocking { f.repo.stateBaseline(null) }
+                assertEquals(if (case=="blank") 1 else 4, frame.owners.size)
+                for (owner in frame.owners) {
+                    val json=JSONObject(owner.snapshot.json)
+                    assertEquals(5,json.length())
+                    for (key in json.keys()) assertTrue(concreteStateValue(json.get(key)))
+                }
+            }
+            f.send("hi")
+            assertEquals(2,f.requests.size)
+            val expected=capture("request").getJSONArray("messages")
+            val actual=f.requests.first().getJSONArray("messages")
+            for (i in 0 until expected.length())
+                assertEquals(expected.getJSONObject(i).getString("content"),actual.getJSONObject(i).getString("content"))
+        }
+    }
+
     @Test fun actualLocalFullStateWireReplay()=runBlocking {
         org.junit.Assume.assumeTrue("Requires current real local Qwen captures",
             InstrumentationRegistry.getArguments().getString("fullStateQwenReplay")=="1")
@@ -727,9 +793,7 @@ class TwoStageStateSafetyTest {
                 // The app proof used this explicit completed scaffold, not a prior real Qwen generation.
                 f.stageOne=f.complete(null,change(path="/穿着",value="浅蓝校服"),
                     change(path="/位置",value="图书馆"),change(path="/身体状况",value="健康"),
-                    change(path="/情绪",value="平静"),change(path="/正在做的事",value="读书"),
-                    change(path="/饮食记录",value=JSONArray()),
-                    change(path="/随身物品",value=JSONArray().put("书包")))
+                    change(path="/情绪",value="平静"),change(path="/动作",value="读书"))
                 f.stageTwo="林栀微笑着看向我。"
                 val initial=CreativeInput(true,"","你好，今天过得怎么样？")
                 f.repo.ask(initial.message(),null,initial).collect{}
@@ -884,9 +948,7 @@ class TwoStageStateSafetyTest {
                 change(target,"/穿着",if(i==0)"白衬衣" else "灰外套"),
                 change(target,"/身体状况","健康"),
                 change(target,"/情绪",if(i==0)"紧张" else "平静"),
-                change(target,"/正在做的事",if(i==0)"读书" else "写字"),
-                change(target,"/饮食记录",JSONArray()),
-                change(target,"/随身物品",JSONArray().put(if(i==0)"课本" else "铅笔")))
+                change(target,"/动作",if(i==0)"读书" else "写字"))
         }
         f.stageOne=extraction(*ops.toTypedArray())
         // Deliberate, completed story: one role changes activity and mood; all else remains.
@@ -900,7 +962,7 @@ class TwoStageStateSafetyTest {
             val before=f.repo.stateBaseline(thread)
             val priorCount=f.requests.size
             val next=CreativeInput(true,"","继续吧。")
-            f.stageOne=f.complete(thread,change("角色:测试甲","/正在做的事","擦黑板"),change("角色:测试甲","/情绪","轻松"))
+            f.stageOne=f.complete(thread,change("角色:测试甲","/动作","擦黑板"),change("角色:测试甲","/情绪","轻松"))
             f.stageTwo="测试甲擦着黑板，测试乙继续写字。"
             f.repo.ask(next.message(),thread,next).collect{}
             val proof=JSONObject().put("requests",JSONArray(f.requests.drop(priorCount)))
@@ -965,7 +1027,7 @@ class TwoStageStateSafetyTest {
                 val actorA=after.getJSONObject("角色:测试甲")
                 val actorB=after.getJSONObject("角色:测试乙")
                 proof.put("complete",true).put("body",last.text)
-                    .put("actionMatches","擦黑板" in actorA.optString("正在做的事"))
+                    .put("actionMatches","擦黑板" in actorA.optString("动作"))
                     .put("moodMatches","轻松" in actorA.optString("情绪"))
                     .put("clothingUnchanged",actorA.optString("穿着")==original.getJSONObject("角色:测试甲").optString("穿着"))
                     .put("otherUnchanged",canonical(actorB)==canonical(original.getJSONObject("角色:测试乙")))
@@ -992,7 +1054,7 @@ class TwoStageStateSafetyTest {
                 db.execSQL("INSERT INTO threads VALUES('chapter','copy',1)")
                 db.execSQL("INSERT INTO messages VALUES(1,'chapter','user','原始输入',1),(2,'chapter','assistant','原始正文',1)")
                 db.execSQL("INSERT INTO creative_story_state(copy_id,thread_id,reply_id,owner_id,changes) VALUES(?,?,?,?,?)",
-                    arrayOf("copy","chapter",2,"role","{\"count\":2}"))
+                    arrayOf<Any>("copy","chapter",2,"role","{\"count\":2}"))
                 HistoryState.create(db)
                 f.store.onUpgrade(db,32,33)
                 assertEquals(listOf("原始输入","原始正文"),db.queryList("SELECT body FROM messages ORDER BY id"){getString(0)})

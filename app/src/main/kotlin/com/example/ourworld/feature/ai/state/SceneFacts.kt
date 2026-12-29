@@ -159,7 +159,7 @@ private fun StateBaseline.narratedEvidence(reply: String): (StateChange) -> Stat
                         before.substringAfterLast(value, before).length <= 8 && value in before &&
                         before.substringAfterLast(value).none { it in "放丢扔递给" })
                 }
-                "/正在做的事" -> {
+                "/动作", "/正在做的事" -> {
                     val task = taskVerb.find(text)?.let { text.substring(it.range.last + 1) } ?: return@lastOrNull false
                     // “修收音机”也可写成“拿起收音机，开始维修”，动作和对象必须同时出现。
                     value in task || (value.length >= 3 && value.first() in "修画做写读洗擦折剪缝煮" &&
@@ -186,7 +186,7 @@ internal fun StateBaseline.turnCommit(
     // 按角色与字段隔离失败，列表的索引操作必须一起通过。只挽救独立的内置状态，
     // 自定义框架仍按原协议整批审核。最后统一校验、写入，复用本轮的证据索引。
     val accepted = mutableListOf<StateChange>()
-    if (schema == StateSchema.characterDefaults()) {
+    if (schema.isBuiltInFrame()) {
         val repair by lazy { narratedEvidence(reply) }
         val verified = operations.map { change ->
             if (evidence.contains(change.evidence)) change else repair(change)
@@ -203,10 +203,13 @@ internal fun StateBaseline.turnCommit(
     return if (accepted.isEmpty()) combined else prepareStateCommit(this, accepted, evidence)
 }
 
+private fun StateSchema.isBuiltInFrame() =
+    this == StateSchema.characterDefaults() || this == StateSchema.legacyCharacterDefaults()
+
 // 普通对白没有状态数组时，只有出现可能改变状态的线索才需要提醒用户核对。
 private val possibleUpdate = Regex("""穿|脱下|换上|换成|戴上|吃了|喝了|吃完|喝完|正在|开始|受伤|抵达|到达|拿起|放下|结束|离开""")
 internal fun StateBaseline.neutralProse(scene: String, reply: String): Boolean =
-    schema == StateSchema.characterDefaults() && !possibleUpdate.containsMatchIn(scene) && !possibleUpdate.containsMatchIn(reply)
+    schema.isBuiltInFrame() && !possibleUpdate.containsMatchIn(scene) && !possibleUpdate.containsMatchIn(reply)
 
 // 排除点餐、建议和计划等面向未来的提问。
 private val inquiry = Regex("""(?:穿|吃|喝|做|忙|干|戴|拿).{0,7}(?:什么|啥|哪|吗|没|嘛)""")

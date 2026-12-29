@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.example.ourworld.core.data.ApiError
+import com.example.ourworld.feature.ai.state.StateSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -448,6 +449,13 @@ internal class WorldController(
         val target = world.present.find { it.id == drafts[world].targetId }?.name
         runAction(generating = true, continuingReply = true) {
             update(repository.continueConversation(world.id, target, expected = world))
+        }
+    }
+
+    fun saveRoleFields(world: World, schema: StateSchema, onSaved: () -> Unit) {
+        if (ownsComposer(world)) runAction {
+            update(repository.saveRoleFields(world, schema))
+            onSaved()
         }
     }
 

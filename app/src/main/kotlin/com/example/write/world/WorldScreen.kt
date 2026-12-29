@@ -1,6 +1,8 @@
 package com.example.write.world
 
 import androidx.activity.compose.BackHandler
+import com.example.ourworld.feature.ai.CreativeStateSchemaDialog
+import com.example.ourworld.feature.ai.state.stateValue
 import com.example.ourworld.feature.ai.state.toEditorText
 import androidx.compose.foundation.layout.*
 
@@ -279,7 +281,7 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
                         "world.role-memory", "场景当前会话", onInspect = { inspect = true }) {
                         if (world != null) ui.toggleMemory(world)
                     }
-                    if (inspect && world != null) WorldMemoryDetails(world) { inspect = false }
+                    if (inspect && world != null) WorldMemoryDetails(world, ui) { inspect = false }
                 }
                 WorldComposerTool(R.drawable.ic_world_more, "操作", enabled && copy != null,
                     "world.more") { show(WorldPanel.ACTIONS) }
@@ -335,7 +337,14 @@ private fun WorldComposerTool(icon: Int, label: String, enabled: Boolean, tag: S
 
 // 仅展示当前会话在场角色的已验证快照。
 @Composable
-private fun WorldMemoryDetails(world: World, close: () -> Unit) {
+private fun WorldMemoryDetails(world: World, ui: WorldController, close: () -> Unit) {
+    var editing by remember { mutableStateOf(false) }
+    val schema = remember(world) { world.roleSchema }
+    if (editing) {
+        CreativeStateSchemaDialog(schema, ui.busy, ui.error, onClose = { editing = false },
+            onSave = { ui.saveRoleFields(world, it) { editing = false } }, rolesOnly = true)
+        return
+    }
     AlertDialog(onDismissRequest = close, title = { Text("当前会话角色状态") }, text = {
         LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (world.present.isEmpty()) item { Text("请先邀请角色。") }
@@ -343,10 +352,15 @@ private fun WorldMemoryDetails(world: World, close: () -> Unit) {
                 val state = org.json.JSONObject(world.currentState(role.id))
                 Column {
                     Text(role.name, style = MaterialTheme.typography.titleSmall)
-                    if (state.length() == 0) Text("等待剧情更新")
-                    for (name in state.keys()) Text("$name · " + state.get(name).toEditorText().replace("\n", "、"))
+                    if (schema.fields.isEmpty()) Text("尚未设置状态字段")
+                    else if (state.length() == 0) Text("等待剧情更新")
+                    for (field in schema.fields) state.stateValue(field.path)?.let { value ->
+                        Text(field.path.removePrefix("/") + " · " + value.toEditorText().replace("\n", "、"))
+                    }
                 }
             }
         }
+    }, dismissButton = {
+        TextButton(enabled = !ui.busy, onClick = { editing = true }) { Text("状态字段") }
     }, confirmButton = { TextButton(onClick = close) { Text("返回") } })
 }

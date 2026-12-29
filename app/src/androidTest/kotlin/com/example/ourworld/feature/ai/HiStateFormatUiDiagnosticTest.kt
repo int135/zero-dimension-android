@@ -166,7 +166,9 @@ class HiStateFormatUiDiagnosticTest {
             proof.put("state",state).put("editorDraft",store.editor(copy.id).creativeInput.dialogue)
             proof.put("history",JSONArray(threads.flatMap{repo.history(it.id)}.map { it.text }))
             assertEquals(if(accept)fields else 0,state.length())
-            assertEquals(if(accept)2 else 1,requests.size)
+            val repaired = !accept && (expectedError == formatError || expectedError == "缺少必填状态字段")
+            assertEquals(if(accept || repaired)2 else 1,requests.size)
+            if (!accept) assertTrue(requests.all { it.fixtureIsExtraction() })
             if(accept) {
                 assertEquals(1,threads.size)
                 assertEquals(2,repo.history(threads.single().id).size)

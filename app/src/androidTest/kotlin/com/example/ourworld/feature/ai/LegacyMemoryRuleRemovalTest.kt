@@ -204,7 +204,7 @@ class ActualLocalStatePlanReplayTest {
                 val model=LocalModelClient(ctx,AiProfile(address="https://synthetic.invalid",model="capture",enabled=true,hasKey=true),api){_,_->"capture"}
                 val repo=CreativeRepository(store,model,copy)
                 val original=repo.stateBaseline(null)
-                val schema=StateSchema(original.schema.fields.filter { it.path in (if(changed)
+                val schema=StateSchema(StateSchema.legacyCharacterDefaults().fields.filter { it.path in (if(changed)
                     setOf("/位置","/穿着","/饮食记录","/正在做的事") else
                     setOf("/位置","/穿着","/饮食记录","/身体状况")) }.map {
                         if(it.path=="/身体状况") it.copy(locked=true) else it

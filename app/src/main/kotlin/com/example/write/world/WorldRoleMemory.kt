@@ -6,14 +6,37 @@ import com.example.ourworld.feature.ai.CurrentStateRequest
 import org.json.JSONArray
 import org.json.JSONObject
 
-// 每个变动回合保存对应角色的完整快照。按会话与角色 ID 回放，撤回后自然回到上一次。
-internal fun World.currentState(roleId: String): String =
-    if (!memoryEnabled) "{}" else localTurns.asReversed().firstNotNullOfOrNull { it.roleStates[roleId] } ?: "{}"
+internal val World.roleSchema: StateSchema
+    get() = activeConversation?.roleFields?.let { StateSchema.decode(it) } ?: StateSchema.characterDefaults()
+
+// Old scenes stored path names. Project them before both the details view and the prose request.
+internal fun World.currentState(roleId: String): String {
+    if (!memoryEnabled) return "{}"
+    val raw = localTurns.asReversed().firstNotNullOfOrNull { it.roleStates[roleId] } ?: return "{}"
+    return roleSchema.roleSnapshot(raw, includeOverview = false).toString()
+}
 
 internal fun World.roleBaseline(cast: List<WorldRole>, staged: Map<String, String> = emptyMap()) =
-    StateBaseline(StateSchema.characterDefaults(), cast.map {
+    StateBaseline(roleSchema, cast.map {
         StateOwner(it.id, it.name, StateScope.Role, StateSnapshot(staged[it.id] ?: currentState(it.id)))
     })
+
+// Carry values across renames by field ID. Rewind must use the same schema as the current turn.
+internal fun WorldTurn.remapRoleStates(before: StateSchema, after: StateSchema): WorldTurn {
+    if (roleStates.isEmpty()) return this
+    val previous = before.fields.associateBy { it.id }
+    return copy(roleStates = roleStates.mapValues { (_, raw) ->
+        val source = before.roleSnapshot(raw, includeOverview = false)
+        val result = JSONObject()
+        for (field in after.fields) {
+            val old = previous[field.id] ?: continue
+            val value = source.stateValue(old.path) ?: continue
+            if (!field.kind.accepts(value)) throw ApiError(422, "已有记录与新类型不兼容，请新建其他字段。")
+            result.putStateValue(field.path, value)
+        }
+        result.toString()
+    })
+}
 
 /** Only prior turns witnessed by the current group can inform the shared request.
  * Never include the pending input, private mail or a previous memory cycle. */
@@ -40,11 +63,14 @@ internal fun World.currentStateRequest(): CurrentStateRequest {
     return CurrentStateRequest(roleBaseline(cast), payload.toString())
 }
 
-internal suspend fun World.generateRoleStates(model: WorldModel): Map<String, String> {
+internal suspend fun World.generateRoleStates(model: WorldModel, ensureCurrent: suspend () -> Unit): Map<String, String> {
     val request = currentStateRequest()
-    val raw = model.complete(WorldRequest(present, null, request.messages, present.map { it.name }.toSet(),
-        generation = request))
-    val commit = prepareCurrentStateCommit(request.baseline, request.decode(raw))
+    val changes = request.generate { outgoing ->
+        if (outgoing.correction != null) ensureCurrent()
+        model.complete(WorldRequest(present, null, outgoing.messages, present.map { it.name }.toSet(),
+            generation = outgoing))
+    }
+    val commit = prepareCurrentStateCommit(request.baseline, changes, fullSnapshot = true)
     commit.problem?.let { throw ApiError(422, "角色状态生成未通过校验（$it），本轮尚未发送正文；输入已保留。") }
     return commit.writes.associate { it.owner.id to it.next }
 }

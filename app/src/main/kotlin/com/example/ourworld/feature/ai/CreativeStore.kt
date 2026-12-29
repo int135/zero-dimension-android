@@ -9,6 +9,9 @@ import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.state.StateCommit
 import com.example.ourworld.feature.ai.state.StatePlanChange
 import com.example.ourworld.feature.ai.state.prepareCurrentStateCommit
+import com.example.ourworld.feature.ai.state.concreteStateValue
+import com.example.ourworld.feature.ai.state.sameStateValue
+import com.example.ourworld.feature.ai.state.stateValue
 import com.example.ourworld.feature.ai.state.QuickNarrativeOutput
 import com.example.ourworld.feature.ai.state.StateBaseline
 import com.example.ourworld.feature.ai.state.StatePlanIssue
@@ -58,7 +61,7 @@ private data class CreativeRollbackInput(val body: String, val split: Boolean?)
 
 // 创作记录与原助手分库，副本是所有会话读写和检索的边界。
 internal class CreativeStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 33,
+    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 34,
 ) {
     private val app = context.applicationContext
     val plotThresholdNotices=PlotThresholdNotices()
@@ -137,11 +140,12 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         createMemoryBoundary(db)
         HistoryState.create(db)
         GeneratedState.create(db)
+        addSceneRoleFields(db)
         insertCopy(db, "创作副本")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1 until newVersion && newVersion in 22..33) { "创作数据库缺少对应迁移" }
+        check(oldVersion in 1 until newVersion && newVersion in 22..34) { "创作数据库缺少对应迁移" }
         if (oldVersion < 2) migrateDirectory(db)
         if (oldVersion < 3) {
             // 保留原普通草稿，已有副本升级时以普通输入打开。
@@ -201,6 +205,11 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if (newVersion >= 31 && oldVersion < 31) createOverviewReset(db)
         if (newVersion >= 32 && oldVersion < 32) HistoryState.create(db)
         if (newVersion >= 33 && oldVersion < 33) GeneratedState.create(db)
+        if (newVersion >= 34 && oldVersion < 34) addSceneRoleFields(db)
+    }
+
+    private fun addSceneRoleFields(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE scene_conversations ADD COLUMN role_fields TEXT")
     }
 
     // 使用自增消息编号而非时间。撤回、重启或切换会话都不会让旧记录重新进入新周期。
@@ -1168,6 +1177,19 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             // Actual persisted field deltas, scoped to this editing thread, are the
             // exact snapshot that phase two will use. No live mirror yet.
             val actual=readStoryState(this,copy,thread,guard.recall)
+            val written = commit.writes.associate { it.owner.id to it.next }
+            val persisted = actual.owners.associateBy { it.id }
+            val complete = guard.baseline.owners.all { owner ->
+                val stored = persisted[owner.id] ?: return@all false
+                val data = JSONObject(stored.snapshot.json)
+                val expected = JSONObject(written[owner.id] ?: owner.snapshot.json)
+                guard.baseline.schema.fields.all { field ->
+                    val value = data.stateValue(field.path)
+                    field.scope != owner.scope || field.locked ||
+                        (concreteStateValue(value) && sameStateValue(value, expected.stateValue(field.path)))
+                }
+            }
+            if (!complete) throw ApiError(409, "角色状态未完整写入，本轮尚未发送正文；输入已保留。")
             GeneratedStateAttempt(id,guard.copy(baseline=actual),commit.writes.size,work.basis)
         }
     }

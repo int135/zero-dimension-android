@@ -6,11 +6,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.StringReader
 
-internal const val CURRENT_STATE_RULE = "逐个角色生成当前状态。参考已有角色设定、已完成剧情和概要，以最新进展为准，未变化的字段保留原值。空状态需要初始化，首次填写也算变化；没有参考文本时自行生成合理的初始状态。"
-internal const val CURRENT_STATE_PROTOCOL = "只返回 JSON 对象，stateChanges 为数组。每项照抄可写的 target 和 path，op 为 set 时提供符合字段类型的完整 value，remove 时省略 value。同一角色同一字段只提交一次。仅在没有可写字段或无需初始化且无变化时返回空数组。"
-
-internal const val FULL_CURRENT_STATE_RULE = "每轮根据已有角色设定、剧情、概要和当前状态，逐个角色整理所有可写状态字段。已变化的字段更新，未变化的沿用原值；没有参考信息时合理初始化。"
-internal const val FULL_CURRENT_STATE_PROTOCOL = "只返回 JSON 对象，stateChanges 为数组。每个可写 target 和 path 必须出现且仅出现一次，set 时提供符合类型的完整 value，需要清除时使用 remove。仅在没有可写字段时返回空数组。"
+internal const val FULL_CURRENT_STATE_RULE = "为接下来的正文创作准备素材，逐个角色生成完整、具体、彼此一致的当前状态。结合角色设定、已有状态、剧情和概要，以最新进展更新变化，未变化的具体值原样沿用。缺少依据时主动创作符合情境的细节，即使没有任何参考也要填全。不要用“未知”“不详”“待定”等占位，只填写本轮模板列出的字段，内容要能直接写进正文。"
+internal const val FULL_CURRENT_STATE_PROTOCOL = "只返回一个 JSON 对象，按下方格式逐项填写 states 中的每个角色和字段。键名原样保留，类型标记替换为具体值。数值和真假使用 JSON 数字和布尔值，文字列表使用字符串数组，确实没有条目时填 []。不得省略、删除或新增字段。"
+internal const val EXISTING_STATE_RULE = "已有具体值的字段，只有后续剧情明确发生变化才更新。其余逐字照抄，列表也要保持原样，包括空数组，不得自行增删条目。只为尚无具体值的字段创作细节。"
+internal const val STATE_REPAIR_RULE = "上次状态未通过校验。请按给定格式重新生成完整 JSON，逐项检查类型、遗漏和占位值，缺少资料的字段由你创作具体内容。"
 
 internal const val STATE_PLAN_RECEIVE_LIMIT = 16_000
 
@@ -32,7 +31,7 @@ internal data class StatePlanGuard(
  */
 internal fun statePlanSchema(baseline:StateBaseline):String=stateOperationSchema(baseline,"statePlan")
 internal fun currentStateSchema(baseline:StateBaseline,fullSnapshot:Boolean=false):String=
-    stateOperationSchema(baseline,"stateChanges",fullSnapshot)
+    if (fullSnapshot) snapshotSchema(baseline) else stateOperationSchema(baseline,"stateChanges")
 
 /** Every actual configured, unlocked pair. Never include the implicit manual overview. */
 internal fun requiredCurrentStateFields(baseline:StateBaseline):List<Pair<String,String>> =
@@ -49,17 +48,42 @@ internal fun missingCurrentStateMessage(missing:List<Pair<String,String>>):Strin
             "$target ${paths.joinToString("、")}"
         }
 
-private fun stateOperationSchema(baseline:StateBaseline,key:String,fullSnapshot:Boolean=false):String {
-    val unique=baseline.owners.groupBy { it.target }.values.mapNotNull { it.singleOrNull() }
-    val variants=JSONArray()
-    fun choices(values:List<String>)=JSONObject().put("type","string").put("enum",JSONArray(values))
-    fun valueSchema(kind:StateKind):JSONObject=when(kind) {
+private fun valueSchema(kind:StateKind):JSONObject=when(kind) {
         StateKind.Text -> JSONObject().put("type","string").put("minLength",1).put("maxLength",1200)
         StateKind.Number -> JSONObject().put("type","number").put("minimum",-1_000_000_000).put("maximum",1_000_000_000)
         StateKind.Flag -> JSONObject().put("type","boolean")
         StateKind.List -> JSONObject().put("type","array").put("maxItems",24)
             .put("items",JSONObject().put("type","string").put("minLength",1).put("maxLength",120))
     }
+
+private fun requiredObject(properties: JSONObject): JSONObject = JSONObject()
+    .put("type", "object").put("properties", properties)
+    .put("required", JSONArray(properties.keys().asSequence().toList()))
+    .put("additionalProperties", false)
+
+// Keep the provider JSON template and the on-device constraints in sync. A fixed
+// object per owner makes duplicates and forgotten paths impossible in constrained mode.
+private fun snapshotShape(baseline: StateBaseline, schema: Boolean): JSONObject {
+    val targets = JSONObject()
+    for (owner in baseline.owners) {
+        val fields = JSONObject()
+        for (field in baseline.schema.fields) {
+            if (field.scope != owner.scope || field.locked) continue
+            fields.put(field.path, if (schema) valueSchema(field.kind) else "<" + field.kind.title + ">")
+        }
+        if (fields.length() > 0) targets.put(owner.target, if (schema) requiredObject(fields) else fields)
+    }
+    val root = JSONObject().put("states", if (schema) requiredObject(targets) else targets)
+    return if (schema) requiredObject(root) else root
+}
+
+internal fun snapshotTemplate(baseline: StateBaseline) = snapshotShape(baseline, false).toString()
+private fun snapshotSchema(baseline: StateBaseline) = snapshotShape(baseline, true).toString()
+
+private fun stateOperationSchema(baseline:StateBaseline,key:String):String {
+    val unique=baseline.owners.groupBy { it.target }.values.mapNotNull { it.singleOrNull() }
+    val variants=JSONArray()
+    fun choices(values:List<String>)=JSONObject().put("type","string").put("enum",JSONArray(values))
     fun branch(targets:List<String>, paths:List<String>, op:String, kind:StateKind?) {
         if(targets.isEmpty() || paths.isEmpty()) return
         val properties=JSONObject().put("target",choices(targets)).put("path",choices(paths))
@@ -81,12 +105,6 @@ private fun stateOperationSchema(baseline:StateBaseline,key:String,fullSnapshot:
     val array=JSONObject().put("type","array")
     if(variants.length()==0) array.put("maxItems",0)
     else array.put("items",JSONObject().put("anyOf",variants))
-    if(fullSnapshot) {
-        // Cardinality is supported by the native JSON-schema decoder. It cannot
-        // prove pair uniqueness/coverage; the app independently checks both.
-        val count=requiredCurrentStateFields(baseline.copy(owners=unique)).size
-        array.put("minItems",count).put("maxItems",count)
-    }
     return JSONObject().put("type","object").put("properties",JSONObject().put(key,array))
         .put("required",JSONArray(listOf(key))).put("additionalProperties",false).toString()
 }
@@ -103,6 +121,7 @@ internal enum class StatePlanIssue(val label:String) {
     Type("状态值类型或范围不符"),
     Operation("状态操作缺失或不被允许"),
     Missing("缺少必填状态字段"),
+    Placeholder("状态含占位值或未填写具体内容"),
 }
 internal data class StatePlanParseResult(
     val plan:StatePlan?=null,val issue:StatePlanIssue?=null,
@@ -122,12 +141,69 @@ internal fun inspectStatePlan(raw: String, baseline: StateBaseline) =
 internal fun inspectCurrentStateChanges(raw: String, baseline: StateBaseline) =
     inspectOperations(raw, baseline, current = true)
 
-/** Mainline only: complete legal operations are required before any DB staging. */
-internal fun inspectFullCurrentStateChanges(raw:String,baseline:StateBaseline):StatePlanParseResult {
-    val inspected=inspectCurrentStateChanges(raw,baseline)
-    val changes=inspected.plan?.changes ?: return inspected
-    val missing=missingCurrentStateFields(baseline,changes.map { it.target to it.path }.toSet())
-    return if(missing.isEmpty()) inspected else StatePlanParseResult(issue=StatePlanIssue.Missing,missing=missing)
+private val placeholder = Regex(
+    """(?:位置|地点|穿着|状态|动作|情况|信息)?(?:尚)?(?:未知|不详|不明(?:确)?|不清楚|不知道|未(?:知晓|说明|注明|提及|明确|提供|设置|设定|确定|填写|描述|指定|记录)|暂无(?:信息|资料|记录)?|待(?:定|补充|填写)|无(?:法确定|信息|资料)?|空|缺失|unknown|unspecified|undefined|null|none|n/?a|tbd|[?？…._—-]+|<[^<>]+>)(?:地点|位置|穿着|状态|动作|情况|信息)?""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun concreteStateValue(value: Any?): Boolean = when (value) {
+    is String -> value.isNotBlank() && !placeholder.matches(value.trim().trimEnd('。', '！', '!').trim('（', '）', '(', ')').trim())
+    is JSONArray -> (0 until value.length()).all { concreteStateValue(value.opt(it)) }
+    else -> value is Number || value is Boolean
+}
+
+// Older versions could store placeholders. Do not present them as confirmed facts.
+internal fun StateBaseline.generationReferences(): StateBaseline = copy(owners = owners.map { owner ->
+    val data = JSONObject(owner.snapshot.json)
+    for (field in schema.fields) {
+        if (field.scope != owner.scope || field.locked) continue
+        val value = data.stateValue(field.path) ?: continue
+        if (concreteStateValue(value)) continue
+        val valid = if (value is JSONArray) JSONArray().apply {
+            for (i in 0 until value.length()) if (concreteStateValue(value.get(i))) put(value.get(i))
+        }.takeIf { it.length() > 0 } else null
+        data.putStateValue(field.path, valid)
+    }
+    owner.copy(snapshot = owner.snapshot.copy(json = data.toString()))
+})
+
+internal fun inspectFullCurrentStateChanges(raw: String, baseline: StateBaseline): StatePlanParseResult {
+    val inspected = inspectCurrentStateChanges(raw, baseline)
+    val changes = inspected.plan?.changes ?: return inspected
+    val missing = missingCurrentStateFields(baseline, changes.map { it.target to it.path }.toSet())
+    if (missing.isNotEmpty()) return StatePlanParseResult(issue = StatePlanIssue.Missing, missing = missing)
+    val invalid = changes.filter { it.op != "set" || !concreteStateValue(it.value) }
+    if (invalid.isNotEmpty()) return StatePlanParseResult(issue = StatePlanIssue.Placeholder,
+        missing = invalid.map { it.target to it.path })
+    return inspected
+}
+
+private fun StateBaseline.packetOwner(name: String): StateOwner = owners.singleOrNull {
+    it.target == name || it.scope == StateScope.Role && (it.name == name || "角色：" + it.name == name)
+} ?: throw InvalidPlan(StatePlanIssue.Target)
+
+private fun JsonReader.readSnapshot(baseline: StateBaseline): List<StatePlanChange> = buildList {
+    val owners = mutableSetOf<String>()
+    beginObject()
+    while (hasNext()) {
+        val owner = baseline.packetOwner(nextName())
+        planCheck(owners.add(owner.target), StatePlanIssue.Duplicate)
+        val seen = mutableSetOf<String>()
+        beginObject()
+        while (hasNext()) {
+            val key = nextName()
+            val path = if (key.startsWith('/')) key else "/$key"
+            val field = baseline.schema.fields.singleOrNull { it.scope == owner.scope && it.path == path }
+                ?: throw InvalidPlan(StatePlanIssue.Path)
+            planCheck(!field.locked, StatePlanIssue.Locked)
+            planCheck(seen.add(path), StatePlanIssue.Duplicate)
+            val value = planValue()
+            planCheck(field.kind.accepts(value), StatePlanIssue.Type)
+            add(StatePlanChange(owner.target, path, "set", value))
+        }
+        endObject()
+    }
+    endObject()
 }
 
 private fun inspectOperations(raw: String, baseline: StateBaseline, current: Boolean): StatePlanParseResult = try {
@@ -142,6 +218,7 @@ private fun inspectOperations(raw: String, baseline: StateBaseline, current: Boo
         // the exact same schema verification path; no malformed or unknown entries are skipped.
         val bare=reader.peek()==JsonToken.BEGIN_ARRAY
         var hasJsonObjectMarker = false
+        var snapshot = false
         if(!bare) {
             reader.beginObject()
             var key = reader.nextName()
@@ -153,51 +230,61 @@ private fun inspectOperations(raw: String, baseline: StateBaseline, current: Boo
                 hasJsonObjectMarker = true
                 key = reader.nextName()
             }
-            require(key == (if (current) "stateChanges" else "statePlan"))
+            snapshot = current && key == "states"
+            require(snapshot || key == (if (current) "stateChanges" else "statePlan"))
         }
-        reader.beginArray()
-        val changes=buildList {
-            while(reader.hasNext()) {
-                reader.beginObject()
-                val keys=mutableSetOf<String>()
-                var target:String?=null
-                var path:String?=null
-                var op:String?=null
-                var value:Any?=null
+        val changes = if (snapshot) reader.readSnapshot(baseline) else {
+            reader.beginArray()
+            val entries = buildList {
                 while(reader.hasNext()) {
-                    val key=reader.nextName()
-                    planCheck(keys.add(key),StatePlanIssue.Duplicate)
-                    when(key) {
-                        "target" -> target=reader.planString()
-                        "path" -> path=reader.planString()
-                        "op" -> op=reader.planString()
-                        "value" -> value=reader.planValue()
-                        // Older models may echo a quotation. Never require, store or check it.
-                        "evidence" -> if (current) reader.skipValue() else throw InvalidPlan(StatePlanIssue.Format)
-                        else -> throw InvalidPlan(StatePlanIssue.Format)
+                    reader.beginObject()
+                    val keys=mutableSetOf<String>()
+                    var target:String?=null
+                    var path:String?=null
+                    var op:String?=null
+                    var value:Any?=null
+                    while(reader.hasNext()) {
+                        val key=reader.nextName()
+                        planCheck(keys.add(key),StatePlanIssue.Duplicate)
+                        when(key) {
+                            "target" -> target=reader.planString()
+                            "path" -> path=reader.planString()
+                            "op" -> op=reader.planString()
+                            "value" -> value=reader.planValue()
+                            "set" -> if (current) value = reader.planValue() else throw InvalidPlan(StatePlanIssue.Format)
+                            // Older models may echo a quotation. Never require, store or check it.
+                            "evidence" -> if (current) reader.skipValue() else throw InvalidPlan(StatePlanIssue.Format)
+                            else -> throw InvalidPlan(StatePlanIssue.Format)
+                        }
                     }
+                    reader.endObject()
+                    // Some providers return {"set": value} instead of {"op":"set","value": value}.
+                    // Reject conflicting forms rather than choosing one silently.
+                    if ("set" in keys) {
+                        planCheck("op" !in keys && "value" !in keys, StatePlanIssue.Duplicate)
+                        op = "set"
+                        keys.add("value")
+                    }
+                    val t=target ?: throw InvalidPlan(StatePlanIssue.Target)
+                    val p=path ?: throw InvalidPlan(StatePlanIssue.Path)
+                    // The observed bare-array variant omits op but explicitly specifies a typed value.
+                    // This can only mean a provisional set, never a deletion or evidence-backed write.
+                    val operation=op ?: if(!current && bare && "value" in keys && value!=null) "set" else throw InvalidPlan(StatePlanIssue.Operation)
+                    val owner=baseline.packetOwner(t)
+                    val field=fields.singleOrNull{it.scope==owner.scope && it.path==p} ?: throw InvalidPlan(StatePlanIssue.Path)
+                    planCheck(!field.locked,StatePlanIssue.Locked)
+                    planCheck(seen.add(owner.target to p),StatePlanIssue.Duplicate)
+                    when(operation) {
+                        "set" -> planCheck("value" in keys && value!=null && field.kind.accepts(value),StatePlanIssue.Type)
+                        "remove" -> planCheck("value" !in keys && field.id!="built-in:meals",StatePlanIssue.Operation)
+                        else -> throw InvalidPlan(StatePlanIssue.Operation)
+                    }
+                    add(StatePlanChange(owner.target,p,operation,value))
                 }
-                reader.endObject()
-                val t=target ?: throw InvalidPlan(StatePlanIssue.Target)
-                val p=path ?: throw InvalidPlan(StatePlanIssue.Path)
-                // The observed bare-array variant omits op but explicitly specifies a typed value.
-                // This can only mean a provisional set, never a deletion or evidence-backed write.
-                val operation=op ?: if(!current && bare && "value" in keys && value!=null) "set" else throw InvalidPlan(StatePlanIssue.Operation)
-                val owner=baseline.owners.singleOrNull {
-                    it.target==t || it.scope==StateScope.Role && (it.name==t || "角色："+it.name==t)
-                } ?: throw InvalidPlan(StatePlanIssue.Target)
-                val field=fields.singleOrNull{it.scope==owner.scope && it.path==p} ?: throw InvalidPlan(StatePlanIssue.Path)
-                planCheck(!field.locked,StatePlanIssue.Locked)
-                planCheck(seen.add(owner.target to p),StatePlanIssue.Duplicate)
-                when(operation) {
-                    "set" -> planCheck("value" in keys && value!=null && field.kind.accepts(value),StatePlanIssue.Type)
-                    "remove" -> planCheck("value" !in keys && field.id!="built-in:meals",StatePlanIssue.Operation)
-                    else -> throw InvalidPlan(StatePlanIssue.Operation)
-                }
-                add(StatePlanChange(owner.target,p,operation,value))
             }
+            reader.endArray()
+            entries
         }
-        reader.endArray()
         if(!bare) {
             if (current && !hasJsonObjectMarker && reader.hasNext()) {
                 // Equally valid JSON member order. A second marker, extra key or

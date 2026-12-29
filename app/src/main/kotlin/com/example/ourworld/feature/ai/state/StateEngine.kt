@@ -63,7 +63,7 @@ internal fun projectState(source: JSONObject, fields: List<StateField>): JSONObj
     for (field in fields) source.stateValue(field.path)?.let { putStateValue(field.path, it) }
 }
 
-private fun sameStateValue(a: Any?, b: Any?): Boolean = when {
+internal fun sameStateValue(a: Any?, b: Any?): Boolean = when {
     a is Number && b is Number -> a.toDouble() == b.toDouble()
     a is JSONArray && b is JSONArray -> a.toString() == b.toString()
     else -> a == b
@@ -156,17 +156,24 @@ internal fun prepareCurrentStateCommit(baseline:StateBaseline,operations:List<St
             ?:return rejected(StatePlanIssue.Path)
         if(field.locked)return rejected(StatePlanIssue.Locked)
         if(!seen.add(owner.target to field.path))return rejected(StatePlanIssue.Duplicate)
+        if (fullSnapshot && (change.op != "set" || !concreteStateValue(change.value)))
+            return rejected(StatePlanIssue.Placeholder)
         if(change.op !in setOf("set","remove"))return rejected(StatePlanIssue.Operation)
         if(change.op=="remove" && (change.value!=null || field.id=="built-in:meals"))
             return rejected(StatePlanIssue.Operation)
         if(change.op=="set" && (change.value==null || !field.kind.accepts(change.value)))
             return rejected(StatePlanIssue.Type)
         val raw=staged.getOrPut(owner){JSONObject(owner.snapshot.json)}
+        // Remove old placeholders from append-only meal history before adding real entries.
+        if (fullSnapshot && field.id == "built-in:meals") {
+            val old = raw.stateValue(field.path) as? JSONArray
+            if (old != null) raw.putStateValue(field.path, JSONArray(
+                (0 until old.length()).map { old.getString(it) }.filter(::concreteStateValue)))
+        }
         if(!applyChange(raw,field,false,StateChange(owner.target,change.op,field.path,change.value,"")))
             return rejected(StatePlanIssue.Type)
     }
-    // The mainline transaction repeats coverage validation before touching SQLite.
-    // Scene generation retains its existing incremental policy.
+    // Recheck coverage before any write, including calls that bypass parsing.
     if(fullSnapshot) {
         val missing=missingCurrentStateFields(baseline,seen)
         if(missing.isNotEmpty()) return StateCommit(baseline.schema,problem=missingCurrentStateMessage(missing))
