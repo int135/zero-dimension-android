@@ -94,7 +94,8 @@ class QuickContinuationTailTest {
         fun checkRequest(){
             assertEquals(if(enabled) 1 else 0,extractions.size)
             val messages=requests.single().getJSONArray("messages")
-            assertEquals(continuationPrompt(DEFAULT_CONTINUATION_WORDS),messages.getJSONObject(messages.length()-1).getString("content"))
+            assertEquals("承接当前剧情，延续既有设定、人物状态与文风，续写约 ${DEFAULT_CONTINUATION_WORDS} 个中文字，直接输出正文。",
+                messages.getJSONObject(messages.length()-1).getString("content"))
             assertEquals(1,messages.getJSONObject(0).getString("content").lineSequence().count{it==MAINLINE_DIALOGUE_LAYOUT})
         }
         override fun close()=store.close()

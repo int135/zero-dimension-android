@@ -145,7 +145,9 @@ internal class CreativeRepository(
             }
         }.trim()
         if (facts.isEmpty()) throw StoryIssue("这个副本还没有前文或设定。先写一点剧情或添加角色，再来续写。")
-        return StorySource(copy.id, thread, chapter?.id, chapter?.revision ?: 0L, store.storyTail(copy.id, thread), facts, if (contacts.isBlank()) 0 else contactRevision,overviewVersion,summariesEnabled)
+        return StorySource(copy.id, thread, chapter?.id, chapter?.revision ?: 0L, store.storyTail(copy.id, thread),
+            facts, if (contacts.isBlank()) 0 else contactRevision, overviewVersion, summariesEnabled,
+            playerRole = playerRole())
     }
 
     suspend fun checkContinuation(story: StoryDraft, thread: String?) {

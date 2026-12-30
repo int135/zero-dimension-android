@@ -17,7 +17,7 @@ import androidx.compose.ui.text.input.KeyboardType
 internal const val DEFAULT_CONTINUATION_WORDS = 1000
 
 internal fun continuationPrompt(words: Int) =
-    "请从当前剧情的最后一个承接点接着写，续写约 ${words} 个中文字。直接写正文，延续现有设定、人物状态和叙事风格，推进接下来的情节。"
+    "承接当前剧情，延续既有设定、人物状态与文风，续写约 ${words} 个中文字，直接输出正文。"
 
 @Composable
 internal fun CreativeContinuationDialog(onClose: () -> Unit, onContinue: (Int) -> Unit) {

@@ -72,6 +72,34 @@ class ContinuationBridgeTest {
         }
     }
 
+    @Test fun oneLinePlayerRoleSnapshotUsesTheSourceCopyNotTheSelectedCopy() = runBlocking {
+        val previous = store.selected()
+        val copy = store.createChapterCopy("主角来源 " + UUID.randomUUID())
+        val other = store.createChapterCopy("其他副本 " + UUID.randomUUID())
+        try {
+            store.saveCharacter(copy, null, "同伴", "擅长解谜")
+            val card = PlayerRoleCard(name = "晓青", identity = "旅人")
+            store.savePlayerRole(copy, card)
+            store.savePlayerRole(other, PlayerRoleCard(name = "不同副本的主角"))
+            store.select(other)
+            val repo = CreativeRepository(store, LocalModelClient(context, localOnly = true), CreativeCopy(copy, "主角来源", false))
+            assertEquals(other, store.selected())
+            val source = repo.continuationSource(null, "继续旅行。")
+            assertEquals(copy, source.copyId)
+            assertEquals(card, source.playerRole)
+            val draft = decodeStory(encodeStory(StoryDraft("继续旅行。", 1000, source = source)))
+            repo.checkContinuation(draft, null)
+            store.savePlayerRole(copy, card.copy(name = "阿青"))
+            val failure = runCatching { repo.checkContinuation(draft, null) }.exceptionOrNull()
+            assertTrue(failure is StoryIssue)
+            assertEquals(card, draft.source!!.playerRole)
+        } finally {
+            store.select(previous)
+            store.removeCopy(copy)
+            store.removeCopy(other)
+        }
+    }
+
     @Test fun autoOverviewAndManualRoleMemoriesRemainIndependentAndSameCopy() = runBlocking {
         val previous = store.selected()
         val copy = store.createAndSelect("概要测试", true)

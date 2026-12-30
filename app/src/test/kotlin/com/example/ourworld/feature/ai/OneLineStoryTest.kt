@@ -51,10 +51,14 @@ class OneLineStoryTest {
                 assertTrue(request.prompt.contains(tail))
                 assertFalse(request.prompt.contains("全篇提纲"))
                 assertFalse(request.prompt.contains("提纲结局"))
-                assertTrue(request.instruction.contains("接着原作"))
-                assertTrue(DEFAULT_PROSE_LAYOUT in request.instruction)
-                assertTrue("以用户本人为“我”的第一人称视角叙述" in request.instruction)
-                assertTrue("非必要一律用角色名指代" in request.instruction)
+                assertEquals(
+                    """
+                    承接原作末尾，按作者指定走向续写正文，保留角色、关系及既有事实，不复述前文或强行完结。
+                    默认以用户“我”的第一人称叙述，其他角色用姓名指代，不擅自给玩家起名。对白用中文双引号括起，独立成段，与旁白分开。
+                    视角和排版遵从作者明确要求。
+                    """.trimIndent() + "\n\n" + PLAYER_NAME_RULE,
+                    request.instruction,
+                )
                 if (calls > 0) assertTrue(request.prompt.contains(saved.body))
                 if (calls > 3) assertTrue(request.prompt.contains(saved.parts.first()))
                 val amount = request.size()
@@ -72,6 +76,28 @@ class OneLineStoryTest {
             assertEquals(result, saved)
             assertEquals(result, writer.write(result) { fail("must not rewrite") })
         }
+    }
+
+    @Test fun playerRoleSnapshotSurvivesCheckpointAndEveryRetryAndSegment() = runBlocking {
+        val card = PlayerRoleCard(name = "晓青", identity = "学生", personality = "沉静",
+            background = "从外地迁来", relationships = "阿凛的同学", customPrompt = "用词朴素")
+        val pinned = draft(2300).copy(source = source.copy(playerRole = card))
+        val saved = decodeStory(encodeStory(pinned))
+        assertEquals(card, saved.source!!.playerRole)
+        assertEquals(PlayerRoleCard(), StorySource.decode(source.json().apply { remove("playerRole") }).playerRole)
+        var calls = 0
+        val writer = OneLineWriter(false) { request ->
+            assertTrue(request.instruction.contains(card.prompt()))
+            assertEquals(1, request.instruction.lineSequence().count { it == PLAYER_NAME_RULE })
+            assertFalse(request.prompt.contains("【我的角色（玩家主角）】"))
+            if (++calls == 1) "" else prose(request.size(), calls)
+        }
+        val done = writer.write(saved) { updated ->
+            assertEquals(card, decodeStory(encodeStory(updated)).source!!.playerRole)
+        }
+        assertTrue(done.finished)
+        assertTrue(calls > 2)
+        assertEquals(2300, done.count)
     }
 
     @Test fun pauseAndModelFailureNeverCommitPartialReplies() = runBlocking {

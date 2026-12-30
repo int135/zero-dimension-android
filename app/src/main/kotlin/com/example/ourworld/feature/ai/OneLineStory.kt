@@ -48,15 +48,18 @@ internal fun decodeStory(payload: String): StoryDraft {
 
 /** Immutable same-copy excerpts, pinned when the author starts; never a generated plan. */
 internal data class StorySource(val copyId: String, val thread: String?, val chapter: Long?,
-    val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0, val overviewVersion:Long=0,val overviewEnabled:Boolean=true) {
+    val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0, val overviewVersion:Long=0,val overviewEnabled:Boolean=true,
+    val playerRole: PlayerRoleCard = PlayerRoleCard()) {
     init { require(copyId.isNotBlank() && facts.isNotBlank()) }
     val usesContactEvidence get() = "\n同副本私信摘录（" in facts || facts.startsWith("同副本私信摘录（")
     fun json() = JSONObject().put("copy", copyId).put("thread", thread ?: JSONObject.NULL)
         .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts).put("contactRevision", contactRevision).put("overviewVersion",overviewVersion).put("overviewEnabled",overviewEnabled)
+        .apply { if (!playerRole.isEmpty) put("playerRole", playerRole.encode()) }
     companion object {
         fun decode(j: JSONObject) = StorySource(j.getString("copy"),
             if (j.isNull("thread")) null else j.getString("thread"), if (j.isNull("chapter")) null else j.getLong("chapter"),
-            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L),j.optLong("overviewVersion",0L),j.optBoolean("overviewEnabled",true))
+            j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L),j.optLong("overviewVersion",0L),j.optBoolean("overviewEnabled",true),
+            PlayerRoleCard.decode(j.optString("playerRole")))
     }
 }
 
@@ -130,7 +133,8 @@ internal class OneLineWriter(
             val final = left <= step + step / 4
             val wanted = if (final) left else minOf(step, left / 2)
             val turn = StoryPrompt(
-                "接着原作最后发生的情节写小说正文。保留作者的角色、关系和已有事实。一句话只指接下来的走向，不是新故事。不要复述前文、重新列提纲或强行完结故事。\n$DEFAULT_PROSE_LAYOUT",
+                "承接原作末尾，按作者指定走向续写正文，保留角色、关系及既有事实，不复述前文或强行完结。\n默认以用户“我”的第一人称叙述，其他角色用姓名指代，不擅自给玩家起名。对白用中文双引号括起，独立成段，与旁白分开。\n视角和排版遵从作者明确要求。"
+                    .withPlayerRole(source.playerRole),
                 buildString {
                     appendLine(source.facts)
                     if (current.seed.isNotBlank()) appendLine("作者给接下来的方向：${current.seed}")

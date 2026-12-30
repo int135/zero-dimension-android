@@ -20,6 +20,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +29,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -50,6 +53,10 @@ internal fun CreativeSettingsDialog(
     var generating by remember(repository) { mutableStateOf(false) }
     var notice by remember(repository) { mutableStateOf<String?>(null) }
     var characters by remember(repository) { mutableStateOf<List<CreativeCharacter>?>(null) }
+    var playerRole by remember(repository) { mutableStateOf<PlayerRoleCard?>(null) }
+    var playerDraft by key(repository.copyId) {
+        rememberSaveable(stateSaver = playerRoleDraftSaver) { mutableStateOf<PlayerRoleCard?>(null) }
+    }
     var state by remember(repository, thread) { mutableStateOf<StateBaseline?>(null) }
     var stateOwner by remember(repository, thread) { mutableStateOf<StateOwner?>(null) }
     var editingFrame by remember(repository) { mutableStateOf(false) }
@@ -66,6 +73,7 @@ internal fun CreativeSettingsDialog(
     LaunchedEffect(repository, thread, refresh) {
         try {
             characters = repository.chapterCharacters(thread)
+            if (!memory) playerRole = repository.playerRole()
             state = if (memory) repository.stateBaseline(thread) else null
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
@@ -116,6 +124,32 @@ internal fun CreativeSettingsDialog(
                         error = (failure as? ApiError)?.message ?: "暂时无法保存角色记忆框架"
                     } finally {
                         working = false
+                    }
+                }
+            },
+        )
+        return
+    }
+
+    val player = playerDraft
+    if (!memory && player != null) {
+        PlayerRoleEditor(card = player, onChange = { playerDraft = it }, working = working, error = error,
+            onCancel = { playerDraft = null; error = null },
+            onSave = {
+                if (!working) {
+                    working = true
+                    error = null
+                    scope.launch {
+                        try {
+                            repository.savePlayerRole(player)
+                            playerRole = player
+                            playerDraft = null
+                        } catch (failure: Exception) {
+                            if (failure is CancellationException) throw failure
+                            error = (failure as? ApiError)?.message ?: "暂时无法保存我的设定"
+                        } finally {
+                            working = false
+                        }
                     }
                 }
             },
@@ -258,6 +292,20 @@ internal fun CreativeSettingsDialog(
                     HorizontalDivider()
                 }
                 } else {
+                item(key = "player-role-settings") {
+                    TextButton(
+                        enabled = playerRole != null && !working,
+                        onClick = { playerDraft = playerRole; error = null },
+                        modifier = Modifier.fillMaxWidth().testTag("creative.player-role"),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        SettingSummary("我", playerRole?.let { card -> card.name.ifBlank { card.identity } }
+                            ?.takeIf { it.isNotBlank() }?.let { "玩家主角 · $it" }
+                            ?: "玩家主角 · 编辑我在当前副本中的设定")
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.FilledTonalButton(

@@ -2,6 +2,8 @@ package com.example.write.world
 
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.estimateCreativeTokens
+import com.example.ourworld.feature.ai.PlayerRoleCard
+import com.example.ourworld.feature.ai.PLAYER_NAME_RULE
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -66,6 +68,15 @@ class WorldSplitInputTest {
         assertTrue("玩家本轮没有发言" in continuation)
         assertTrue("userSpeech" in continuation && "这行仍是场景" in continuation)
         assertTrue("没在场的人" in continuation)
+    }
+
+    @Test fun nameGuardReachesTheSceneModelWithoutAddingThePlayerToTheCast() {
+        val empty = seed.request("你好。", null, online = false)
+        assertTrue(PLAYER_NAME_RULE in empty.messages.first().text)
+        val named = seed.copy(playerRole = PlayerRoleCard(name = "晓青")).request("你好。", null, online = false)
+        assertTrue("姓名：\n晓青" in named.messages.first().text)
+        assertEquals(setOf(lin, ali), named.speakers.toSet())
+        assertFalse("晓青" in named.messages.last().text)
     }
 
     @Test fun stageOnlyOrSpeechOnlyWorksAndAnExplicitTargetStillControlsSpeakers() {

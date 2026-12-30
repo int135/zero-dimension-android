@@ -2,6 +2,8 @@ package com.example.write.contacts
 
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.core.data.LocalModelMessage
+import com.example.ourworld.feature.ai.PlayerRoleCard
+import com.example.ourworld.feature.ai.PLAYER_NAME_RULE
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -63,6 +65,16 @@ class ContactRepositoryTest {
         assertTrue(prompt.first().text.contains("学天文"))
         assertTrue(prompt.first().text.contains("已约好明天试做关卡"))
         assertEquals("  在干嘛？",prompt.last().text)
+    }
+
+    @Test fun privateMessagesSendNameRuleForBothEmptyAndNamedCards() {
+        val context = ContactContext(identity, emptyList(), "", null)
+        assertTrue(PLAYER_NAME_RULE in privateMessages(context, "你好。").first().text)
+        val named = context.copy(playerRole = PlayerRoleCard(name = "晓青"))
+        val messages = privateMessages(named, "你好。")
+        assertTrue(PLAYER_NAME_RULE in messages.first().text)
+        assertTrue("姓名：\n晓青" in messages.first().text)
+        assertEquals("你好。", messages.last().text)
     }
 
     @Test fun cancellationAndProviderFailureNeverPersistPartialOrDuplicateReply() = runBlocking {

@@ -35,3 +35,9 @@ Thumbs.db
 *.pfx
 *.key
 *.der
+
+# Local model test reports and generated turn transcripts
+/log/2026-12-19-真实模型角色记忆实测.md
+/log/2026-12-19-角色记忆逐轮记录.md
+/log/2026-12-19-角色记忆修复与复测.md
+/log/2026-12-20-创作菜单与多角色视角.md
