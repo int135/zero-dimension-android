@@ -72,7 +72,7 @@ internal val nightPalette = darkColorScheme(
     onTertiary = Color(0xFF422742),
     tertiaryContainer = Color(0xFF593A57),
     onTertiaryContainer = Color(0xFFFFE2F6),
-    background = Color(0xFF151020),
+    background = Color(0xFF0B0712),
     onBackground = Color(0xFFDDCFFF),
     surface = Color(0xFF21192F),
     onSurface = Color(0xFFDDCFFF),
@@ -98,6 +98,13 @@ internal val nightSelectionColors = TextSelectionColors(handleColor = nightPalet
     backgroundColor = Color(0xFF65489A))
 
 internal val LocalWriteDarkTheme = compositionLocalOf { false }
+
+// Only the page backdrop is darkened; shared component surfaces keep their original ink contrast.
+internal val nightPageSurface = Color(0xFF120D1B)
+
+@Composable
+internal fun writePageSurfaceColor(): Color =
+    if (LocalWriteDarkTheme.current) nightPageSurface else MaterialTheme.colorScheme.surface
 
 internal fun resolveWriteDark(preference: String?, systemDark: Boolean) = when (preference) {
     "night" -> true

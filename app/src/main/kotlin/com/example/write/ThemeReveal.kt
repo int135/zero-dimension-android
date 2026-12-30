@@ -13,19 +13,22 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Shader
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.PixelCopy
 import android.view.View
 import android.view.Window
 import android.view.animation.PathInterpolator
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal const val THEME_REVEAL_DURATION_MS = 400L
+internal const val THEME_REVEAL_DURATION_MS = 500L
 private const val MAX_CAPTURE_PIXELS = 4_000_000.0
 
 // 圆从按钮中心扩到最远的角，和网页的 clip-path 过渡一致。
@@ -38,18 +41,73 @@ internal class ThemeReveal(private val window: Window) {
     private var disposed = false
     private var animator: ValueAnimator? = null
     private var clearOverlay: (() -> Unit)? = null
+    private var afterThemeCommit: Pair<Boolean, () -> Unit>? = null
 
-    val isAnimating: Boolean get() = animator != null
+    val isAnimating: Boolean get() = pending
 
-    fun run(originInWindow: Offset?, onFinished: () -> Unit, applyTheme: () -> Unit) {
-        // 连点时等当前圆形过渡结束，不叠加截图，也不在中途闪回。
-        if (disposed || pending || animator != null) return
+    // A screenshot masks the old page; start revealing only when the new composition exists.
+    fun themeCommitted(dark: Boolean) {
+        val (target, start) = afterThemeCommit ?: return
+        if (!disposed && dark == target) {
+            afterThemeCommit = null
+            start()
+        }
+    }
+
+    fun run(
+        originInWindow: Offset?, nextDark: Boolean, oldPageColor: Int,
+        onFinished: () -> Unit, applyTheme: () -> Unit,
+    ) {
+        if (disposed || pending) return
         val host = window.findViewById<View>(android.R.id.content)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !ValueAnimator.areAnimatorsEnabled() ||
-            originInWindow == null || !originInWindow.x.isFinite() || !originInWindow.y.isFinite() ||
-            host == null || !host.isAttachedToWindow || host.width == 0 || host.height == 0
-        ) {
+        val animationsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            ValueAnimator.areAnimatorsEnabled()
+        else Settings.Global.getFloat(window.context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        if (!animationsEnabled || host == null || !host.isAttachedToWindow || host.width <= 0 || host.height <= 0) {
             applyTheme()
+            return
+        }
+        pending = true
+        fun finish() {
+            clearOverlay?.invoke()
+            clearOverlay = null
+            afterThemeCommit = null
+            pending = false
+            if (!disposed) onFinished()
+        }
+        fun install(drawable: Drawable) {
+            host.overlay.add(drawable)
+            clearOverlay = { host.overlay.remove(drawable) }
+        }
+        fun commitThen(start: () -> Unit) {
+            afterThemeCommit = nextDark to start
+            applyTheme()
+        }
+        fun fadeThrough() {
+            if (disposed) return
+            if (!host.isAttachedToWindow || host.width <= 0 || host.height <= 0) {
+                applyTheme()
+                finish()
+                return
+            }
+            // No screenshot needed: the old content fades into its own page color;
+            // switch it while fully covered, then show the new content.
+            val veil = ColorDrawable(oldPageColor).apply {
+                setBounds(0, 0, host.width, host.height)
+                alpha = 0
+            }
+            install(veil)
+            fun opacity(alpha: Float) {
+                veil.setBounds(0, 0, host.width, host.height)
+                veil.alpha = (255 * alpha).roundToInt().coerceIn(0, 255)
+            }
+            animate(125L, ::opacity) {
+                commitThen { animate(250L, { opacity(1f - it) }, ::finish) }
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            fadeThrough()
             return
         }
 
@@ -57,8 +115,10 @@ internal class ThemeReveal(private val window: Window) {
         val height = host.height
         val location = IntArray(2)
         host.getLocationInWindow(location)
-        val x = (originInWindow.x - location[0]).coerceIn(0f, width.toFloat())
-        val y = (originInWindow.y - location[1]).coerceIn(0f, height.toFloat())
+        val x = originInWindow?.x?.takeIf { it.isFinite() }
+            ?.let { (it - location[0]).coerceIn(0f, width.toFloat()) } ?: width / 2f
+        val y = originInWindow?.y?.takeIf { it.isFinite() }
+            ?.let { (it - location[1]).coerceIn(0f, height.toFloat()) } ?: height / 2f
         val crop = Rect(location[0], location[1], location[0] + width, location[1] + height)
         val scale = sqrt((MAX_CAPTURE_PIXELS / (width.toDouble() * height)).coerceAtMost(1.0))
         val bitmap = try {
@@ -68,57 +128,57 @@ internal class ThemeReveal(private val window: Window) {
                 Bitmap.Config.ARGB_8888,
             )
         } catch (_: OutOfMemoryError) {
-            applyTheme()
+            fadeThrough()
             return
         }
-        pending = true
         try {
             PixelCopy.request(window, crop, bitmap, { result ->
-                pending = false
                 if (disposed || result != PixelCopy.SUCCESS || !host.isAttachedToWindow ||
                     host.width != width || host.height != height
                 ) {
                     bitmap.recycle()
-                    if (!disposed) applyTheme()
+                    if (!disposed) fadeThrough()
                 } else {
                     val mask = OldThemeMask(bitmap, width, height, x, y)
-                    // 页面只重新着色一次；旧主题截图仅留在圆外，不创建第二份页面。
-                    host.overlay.add(mask)
-                    clearOverlay = { host.overlay.remove(mask) }
+                    install(mask)
                     val radius = themeRevealRadius(width, height, x, y)
-                    val reveal = ValueAnimator.ofFloat(0f, radius).apply {
-                        duration = THEME_REVEAL_DURATION_MS
-                        interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
-                        addUpdateListener {
-                            if (host.width != width || host.height != height) cancel()
-                            else mask.radius = it.animatedValue as Float
-                        }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationEnd(animation: Animator) {
-                                clearOverlay?.invoke()
-                                clearOverlay = null
-                                animator = null
-                                if (!disposed) onFinished()
-                            }
-                        })
+                    commitThen {
+                        animate(THEME_REVEAL_DURATION_MS, {
+                            if (host.width != width || host.height != height) animator?.cancel()
+                            else mask.radius = radius * it
+                        }, ::finish)
                     }
-                    animator = reveal
-                    applyTheme()
-                    reveal.start()
                 }
             }, handler)
         } catch (_: IllegalArgumentException) {
-            pending = false
             bitmap.recycle()
-            applyTheme()
+            fadeThrough()
         }
+    }
+
+    private fun animate(durationMs: Long, frame: (Float) -> Unit, end: () -> Unit) {
+        val animation = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
+            addUpdateListener { frame(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    animator = null
+                    if (!disposed) end()
+                }
+            })
+        }
+        animator = animation
+        animation.start()
     }
 
     fun dispose() {
         disposed = true
+        afterThemeCommit = null
         animator?.cancel()
         clearOverlay?.invoke()
         clearOverlay = null
+        pending = false
     }
 }
 

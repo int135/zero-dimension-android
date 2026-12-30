@@ -176,7 +176,8 @@ class TwoStageStateSafetyTest {
             assertEquals("json_object",request.getJSONObject("response_format").getString("type"))
             assertFalse(request.getBoolean("stream"))
             assertEquals(0,f.payload().getJSONArray("completedTurns").length())
-            assertFalse(f.payload().toString().contains("尚未发送的本轮内容"))
+            assertEquals("尚未发送的本轮内容", f.payload().getJSONObject("currentTurn").getString("text"))
+            assertFalse("尚未发送的本轮内容" in f.payload().getJSONArray("completedTurns").toString())
             assertEquals("林栀",f.payload().getJSONArray("roles").getJSONObject(0).getString("name"))
             assertFalse(f.requests.last().has("response_format"))
             assertEquals(1,f.state(thread).getInt("计数"))
@@ -186,7 +187,7 @@ class TwoStageStateSafetyTest {
         }
     }
 
-    @Test fun emptyProfilesInitializeMultipleRolesWithoutEvidenceOrPendingInput() = runBlocking {
+    @Test fun emptyProfilesInitializeMultipleRolesWithSeparateSubmittedInputAndNoPriorHistory() = runBlocking {
         Fixture().use { f ->
             for (name in listOf("林栀", "叶舟")) f.store.saveCharacter(f.copy.id, null, name, "")
             f.store.setStateEnabled(f.copy.id, true)
@@ -198,7 +199,8 @@ class TwoStageStateSafetyTest {
             f.extractRequests().single().fixtureAssertExtractionRequest()
             val payload = f.payload()
             assertTrue(payload.getJSONArray("completedTurns").length() == 0)
-            assertFalse(payload.has("overviews") || payload.has("world") || "本轮未完成的场景" in payload.toString())
+            assertFalse(payload.has("overviews") || payload.has("world"))
+            assertEquals("本轮未完成的场景", payload.getJSONObject("currentTurn").getString("text"))
             val states = f.repo.stateBaseline(thread).owners.associate { it.name to JSONObject(it.snapshot.json) }
             assertEquals("白衬衣", states.getValue("林栀").getString("穿着"))
             assertEquals("蓝毛衣", states.getValue("叶舟").getString("穿着"))
@@ -267,7 +269,8 @@ class TwoStageStateSafetyTest {
             assertEquals(versions,f.repo.stateBaseline(thread).owners.map{it.snapshot.version})
             assertEquals(rows,f.store.writableDatabase.queryList("SELECT COUNT(*) FROM creative_story_state"){getInt(0)}.single())
             assertEquals(2,f.payload().getJSONArray("completedTurns").length())
-            assertFalse(f.payload().toString().contains("第三轮"))
+            assertFalse("第三轮" in f.payload().getJSONArray("completedTurns").toString())
+            assertEquals("第三轮", f.payload().getJSONObject("currentTurn").getString("text"))
             assertEquals(2,f.state(thread).getInt("计数"))
             assertEquals("图书馆",f.state(thread).getString("地点"))
             f.store.close()
@@ -347,7 +350,8 @@ class TwoStageStateSafetyTest {
             val payload=f.payload()
             assertEquals(2,payload.getJSONArray("completedTurns").length())
             assertTrue(payload.toString().contains("虚构同学，喜欢读书"))
-            assertFalse(payload.toString().contains("本轮待写"))
+            assertFalse("本轮待写" in payload.getJSONArray("completedTurns").toString())
+            assertEquals("本轮待写", payload.getJSONObject("currentTurn").getString("text"))
             assertFalse(payload.has("overviews"))
             assertEquals(7,f.state(thread).getInt("计数"))
         }
@@ -481,16 +485,24 @@ class TwoStageStateSafetyTest {
             f.stageOne=f.complete(null,change(value=2))
             f.stageTwo="林栀完成正文。"
             var changed=false
-            f.repo.ask("继续",null,null).collect{event->
+            var done=false
+            val failure=runCatching { f.repo.ask("继续",null,null).collect{event->
+                if(event.optBoolean("done")) done=true
                 if(event.has("delta")&&!changed){
                     changed=true
                     val role=f.store.characters(f.copy.id).single()
                     f.store.saveCharacter(f.copy.id,role.id,role.name,"生成期间已修改的角色设定")
                 }
-            }
+            } }.exceptionOrNull()
             val thread=f.store.threads(f.copy.id).single().id
             assertTrue(changed)
-            assertTrue(f.repo.history(thread).last().complete)
+            assertTrue(failure is ApiError && failure.status == 409)
+            assertFalse(done)
+            val draft=f.repo.history(thread).last()
+            assertEquals(f.stageTwo,draft.text)
+            assertFalse(draft.complete)
+            assertEquals(failure?.message,draft.stateProblem)
+            assertTrue(f.store.recent(f.copy.id,thread,0L).isEmpty())
             assertEquals("{}",f.state(thread).toString())
         }
     }
@@ -613,7 +625,9 @@ class TwoStageStateSafetyTest {
             val raw=f.payload().toString()
             assertTrue(raw.contains("中章原文标记"))
             assertEquals(recall,raw.contains("早章原文标记"))
-            assertFalse(raw.contains("未来章原文标记")||raw.contains("其他副本秘密标记")||raw.contains("中章新输入"))
+            assertFalse(raw.contains("未来章原文标记")||raw.contains("其他副本秘密标记"))
+            assertFalse("中章新输入" in f.payload().getJSONArray("completedTurns").toString())
+            assertEquals("中章新输入",f.payload().getJSONObject("currentTurn").getString("text"))
         }
     }
 

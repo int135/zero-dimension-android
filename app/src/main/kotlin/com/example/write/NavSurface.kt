@@ -17,9 +17,10 @@ import androidx.compose.ui.platform.testTag
 @Composable
 internal fun WritePageSurface(creative: Boolean, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
+    val pageSurface = writePageSurfaceColor()
+    Surface(modifier = Modifier.fillMaxSize(), color = pageSurface, contentColor = colors.onSurface) {
         val sheet = if (creative)
-            Modifier.background(Brush.verticalGradient(listOf(colors.surface, colors.background)))
+            Modifier.background(Brush.verticalGradient(listOf(pageSurface, colors.background)))
         else Modifier
         Box(Modifier.fillMaxSize().then(sheet).testTag("write.window-surface")) {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) { content() }

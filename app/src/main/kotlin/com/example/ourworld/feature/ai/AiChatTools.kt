@@ -56,6 +56,7 @@ internal fun CreativeMoreMenu(
     onRoles: () -> Unit,
     onStory: () -> Unit,
     onStateJson: (() -> Unit)? = null,
+    canStartOneLine: Boolean = true,
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     fun select(action: () -> Unit) {
@@ -66,7 +67,7 @@ internal fun CreativeMoreMenu(
         AiToolButton(R.drawable.ic_world_more, "更多创作工具", enabled,
             onClick = { expanded = true }, modifier = Modifier.testTag("creative.more"))
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            CreativeMenuItem("一句话写作", R.drawable.ic_ai_one_line, "creative.one-line") { select(onOneLine) }
+            CreativeMenuItem("一句话写作", R.drawable.ic_ai_one_line, "creative.one-line", enabled = canStartOneLine) { select(onOneLine) }
             CreativeMenuItem("快捷续写", R.drawable.ic_ai_continue, "creative.continue",
                 enabled = canContinue, onLongClick = { select(onCustomize) }) { select(onContinue) }
             CreativeMenuItem("角色设定", R.drawable.ic_setting_role, "creative.roles") { select(onRoles) }

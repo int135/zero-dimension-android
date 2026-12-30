@@ -271,6 +271,16 @@ internal class CreativeRepository(
             store.rollback(copy.id, thread, target, expectedTail, editor, copy.recall)
         }
 
+    // Explicit send from the latest-turn preview. Validate before opening the destructive transaction.
+    suspend fun resendEditedTurn(thread: String, target: Long, tail: Long, ordinary: LocalAiEditor, replacement: CreativeInput) {
+        require(replacement.hasText && ordinary.thread == thread)
+        requireChatStorage(replacement.turn().message())
+        requireChatStorage(ordinary.draft, replacement.scene, replacement.dialogue)
+        store.storyMemoryLock.withLock {
+            store.rollback(copy.id, thread, target, tail, ordinary, copy.recall, replacement)
+        }
+    }
+
     suspend fun saveStateSchema(original: StateSchema, schema: StateSchema) {
         if (!schema.isValid()) throw ApiError(422, "请检查状态路径、重复字段或父子路径冲突")
         store.saveStateSchema(copy.id, original, schema)?.let { throw ApiError(409, it) }
@@ -357,7 +367,8 @@ internal class CreativeRepository(
                     copy.recall, resetVersion, summariesEnabled, store.contactRevision(copy.id), store.plotCopy())
                 val work = store.prepareGeneratedState(copy.id, thread, guard)
                 emit(JSONObject().put("recoveryNotice", "1/2 正在生成角色状态…"))
-                val request = CurrentStateRequest(work.baseline, work.payload)
+                val payload = mainlineStatePlanningPayload(work.payload, text, input, keepDraft)
+                val request = CurrentStateRequest(work.baseline, payload)
                 var capture: StateJsonCapture? = null
                 var repaired = false
                 try {
@@ -387,9 +398,10 @@ internal class CreativeRepository(
                     throw failure
                 }
                 capture?.let { onStateDiagnostic?.invoke(it.result(
-                    if (repaired) "重新生成后 JSON 校验通过，已写入本轮状态池" else "JSON 校验通过，已写入本轮状态池",
+                    (if (repaired) "重新生成后" else "") + "JSON 校验通过；" +
+                        if (attempt?.changed == 0) "本轮字段均与上轮相同" else "变化已暂存，等待正文完成",
                     accepted = true)) }
-                emit(JSONObject().put("recoveryNotice", "2/2 角色状态已写入，正在生成正文…"))
+                emit(JSONObject().put("recoveryNotice", "2/2 角色状态已校验，正在生成正文…"))
             }
             writeProse(text, thread, input, keepDraft, onStateProblem, attempt, boundary, summariesEnabled, resetVersion)
         } finally {
@@ -636,7 +648,7 @@ internal class CreativeRepository(
             if (cycle != store.memoryCycle(copy.id)) throw ApiError(409, "角色记忆已切换，请重新发送")
             generated?.let{store.ensureGeneratedState(copy.id,thread,it)}
             emit(JSONObject().put("recoveryNotice", if (memoryEnabled)
-                "2/2 角色状态已写入，正在等待剧情正文…" else "正在等待剧情正文…"))
+                "2/2 角色状态已校验，正在等待剧情正文…" else "正在等待剧情正文…"))
             model.reply(messages,freeform=freeform,jsonOutput=false,
                 onRefusal={refused=true},onFinishReason={finishReason=it.lowercase()})
                 .catch{failure->
@@ -678,6 +690,7 @@ internal class CreativeRepository(
             }
         }
         emptyReplyFailure?.let { throw it }
+        if (generated != null && complete) saved?.problem?.let { throw ApiError(409, it) }
         if((saved?.updated ?: 0)>0)emit(JSONObject().put("stateUpdated",true).put("memoryNotice","已更新当前状态"))
         val written = accepted
         if (written != null && complete && saved != null && autoOverview()) {

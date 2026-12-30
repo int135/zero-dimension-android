@@ -29,6 +29,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.example.write.writeBodyStyle
+import com.example.write.writePageSurfaceColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +68,8 @@ import kotlinx.coroutines.withContext
 
 private data class RollbackChoice(val thread: String, val target: Long, val tail: Long, val rounds: Int)
 
+private data class PendingTurnEdit(val choice: RollbackChoice, val input: CreativeInput)
+
 @Composable
 internal fun AiLayout(
     modifier: Modifier,
@@ -77,7 +80,7 @@ internal fun AiLayout(
         // Shared creative pages already have the window-wide gradient underneath them.
         // Standalone editors and modal sheets without that navigation shell keep their own sheet.
         modifier.fillMaxSize().then(if (com.example.write.LocalCreativeNav.current == null)
-            Modifier.background(Brush.verticalGradient(listOf(colors.surface, colors.background)))
+            Modifier.background(Brush.verticalGradient(listOf(writePageSurfaceColor(), colors.background)))
         else Modifier),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -151,6 +154,8 @@ internal fun Chat(
     var deleting by remember { mutableStateOf<AiThread?>(null) }
     var renaming by remember(repository) { mutableStateOf<AiThread?>(null) }
     var renameError by remember(repository) { mutableStateOf<String?>(null) }
+    // A preview is not an ordinary draft: leaving the screen must never append it on a later send.
+    var pendingEdit by remember(editor, repository, thread) { mutableStateOf<PendingTurnEdit?>(null) }
     var rollbackChoice by remember(repository) { mutableStateOf<RollbackChoice?>(null) }
     var customContinuation by remember(repository) { mutableStateOf(false) }
     var oneLine by rememberSaveable { mutableStateOf(false) }
@@ -200,6 +205,7 @@ internal fun Chat(
     }
 
     fun reset() {
+        pendingEdit = null
         diagnostic.clear()
         thread = null
         messages = emptyList()
@@ -221,6 +227,7 @@ internal fun Chat(
         scope.launch {
             try {
                 messages = repository.history(item.id)
+                pendingEdit = null
                 thread = item.id
                 draft = ""
                 creativeInput = creativeInput.clearFields()
@@ -236,22 +243,31 @@ internal fun Chat(
     }
 
     val hasQuestion = creativeInput.hasText
+    val displayedEdit = pendingEdit
+    val displayedInput = displayedEdit?.input ?: creativeInput
 
     fun send(continuationWords: Int? = null) {
-        if (request != null || updating || (!hasQuestion && continuationWords == null)) return
+        val edit = pendingEdit
+        val activeInput = edit?.input ?: creativeInput
+        if (request != null || updating || (edit != null && continuationWords != null) ||
+            (!activeInput.hasText && continuationWords == null)) return
         val continuing = continuationWords != null
         // 快捷续写不带草稿。普通发送按内容分配说话人，不依赖当前显示哪一项。
-        val structuredInput = if (continuing) null else creativeInput.turn()
+        val structuredInput = if (continuing) null else activeInput.turn()
         val question = if (continuationWords != null) continuationPrompt(continuationWords)
             else checkNotNull(structuredInput).message()
 
-        val previousEditor = LocalAiEditor(thread, draft, creativeInput)
+        val ordinaryEditor = LocalAiEditor(thread, draft, creativeInput)
+        val previousEditor = ordinaryEditor.copy(creativeInput = activeInput)
         val diagnosticRequest = diagnostic.begin()
         val diagnosticOverviewVersion = repository.overviewChanges.value
         focus.clearFocus()
-        val previous = messages
-        messages = previous + AiMessage("user", question, splitInput = structuredInput?.split == true)
-        if (!continuing) creativeInput = creativeInput.clearFields()
+        var previous = messages
+        val outgoing = AiMessage("user", question, splitInput = structuredInput?.split == true)
+        if (edit == null) {
+            messages = previous + outgoing
+            if (!continuing) creativeInput = creativeInput.clearFields()
+        }
         error = null
         memoryNotice = null
         request = scope.launch {
@@ -259,7 +275,19 @@ internal fun Chat(
             var complete = false
             var stateProblem: String? = null
             try {
-                repository.saveEditor(previousEditor)
+                if (edit == null) {
+                    repository.saveEditor(previousEditor)
+                } else {
+                    // Only an explicit send commits. A stale tail or an invalid draft must leave history intact.
+                    val choice = edit.choice
+                    withContext(NonCancellable) {
+                        repository.resendEditedTurn(choice.thread, choice.target, choice.tail, ordinaryEditor, activeInput)
+                        previous = previous.takeWhile { it.id != choice.target }
+                        pendingEdit = null
+                        messages = previous + outgoing
+                        creativeInput = creativeInput.clearFields()
+                    }
+                }
                 val response = repository.ask(question, thread, structuredInput, keepDraft = continuing,
                     onStateDiagnostic = { result ->
                         if (repository.overviewChanges.value == diagnosticOverviewVersion)
@@ -298,8 +326,11 @@ internal fun Chat(
                     else if (reply.isNotEmpty()) messages = messages + AiMessage("assistant", reply, stateProblem, complete = complete)
                 } else {
                     messages = previous
-                    draft = previousEditor.draft
-                    creativeInput = previousEditor.creativeInput
+                    if (edit == null || pendingEdit == null) {
+                        // After a committed rewind, a failed request retries as an ordinary draft.
+                        draft = previousEditor.draft
+                        creativeInput = previousEditor.creativeInput
+                    }
                 }
                 reply = ""
                 recoveryNotice = null
@@ -317,9 +348,32 @@ internal fun Chat(
         return RollbackChoice(activeThread, target, tail, rounds)
     }
 
+    fun editLastInput(message: AiMessage) {
+        if (request != null || updating || hasQuestion || pendingEdit != null) return
+        val choice = chooseRollback(message) ?: return
+        val split = message.splitInput ?: isSplitCreativeMessage(message.text)
+        if (!split && draft.isNotBlank()) {
+            error = "请先处理原输入模式里的草稿，再编辑这轮"
+            return
+        }
+        val input = if (split) restoreCreativeInput(message.text)
+            else CreativeInput(split = true, dialogue = message.text)
+        pendingEdit = PendingTurnEdit(choice, input)
+        sceneMode = input.scene.isNotBlank() && input.dialogue.isBlank()
+        error = null
+    }
+
+    fun cancelTurnEdit() {
+        if (request != null || updating) return
+        pendingEdit = null // Both temporary fields and the rewind target are discarded together.
+        sceneMode = false
+        error = null
+        focus.clearFocus()
+    }
+
     fun rollback(choice: RollbackChoice) {
         val source = repository
-        if (thread != choice.thread || request != null || updating || hasQuestion) return
+        if (thread != choice.thread || request != null || updating || hasQuestion || pendingEdit != null) return
         diagnostic.clear()
         focus.clearFocus()
         error = null
@@ -446,7 +500,7 @@ internal fun Chat(
                     onRollback = if ((if (message.role == "user") message.id else message.inputId) != null) {
                         { rollbackChoice = chooseRollback(message) }
                     } else null,
-                    rollbackEnabled = canUseActions && !hasQuestion,
+                    rollbackEnabled = canUseActions && !hasQuestion && pendingEdit == null,
                     onNovel = cutoff?.let { id -> { focus.clearFocus(); onNovel(id) } },
                 )
             }
@@ -478,14 +532,14 @@ internal fun Chat(
         }
         val lastUser = messages.lastOrNull { it.role == "user" && it.id != null }
         if (lastUser != null && request == null) {
-            TextButton(enabled = canUseActions && !hasQuestion, onClick = { chooseRollback(lastUser)?.let(::rollback) }) {
-                Text("撤回并编辑")
-            }
+            TextButton(enabled = canUseActions && (pendingEdit != null || !hasQuestion), onClick = {
+                if (pendingEdit != null) cancelTurnEdit() else editLastInput(lastUser)
+            }) { Text(if (pendingEdit != null) "取消编辑" else "撤回并编辑") }
         }
         if (request != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         // 仅旧版同时保存两套独立草稿时出现，需明确载入后才能发送旧普通稿。
         if (draft.isNotBlank()) {
-            TextButton(enabled = canUseActions && !hasQuestion, onClick = {
+            TextButton(enabled = canUseActions && !hasQuestion && pendingEdit == null, onClick = {
                 restoreComposer(LocalAiEditor(thread, draft))
             }) { Text(if (hasQuestion) "另有旧版普通草稿，本次不发送" else "载入旧版普通草稿") }
         }
@@ -527,7 +581,8 @@ internal fun Chat(
                 }
                 CreativeMoreMenu(
                     enabled = canUseActions,
-                    canContinue = canUseActions && overview?.ready == true,
+                    canContinue = canUseActions && overview?.ready == true && pendingEdit == null,
+                    canStartOneLine = pendingEdit == null,
                     onOneLine = { focus.clearFocus(); oneLine = true },
                     onContinue = { send(DEFAULT_CONTINUATION_WORDS) },
                     onCustomize = { focus.clearFocus(); customContinuation = true },
@@ -541,10 +596,16 @@ internal fun Chat(
             }
         }
         CreativeComposer(
-            input = creativeInput, sceneMode = sceneMode, editable = canUseActions,
+            input = displayedInput, sceneMode = sceneMode, editable = canUseActions,
             onSwitch = { sceneMode = !sceneMode },
             ready = overview?.ready == true, generating = request != null,
-            onChange = { creativeInput = it }, onSend = { send() },
+            onChange = { changed ->
+                val edit = pendingEdit
+                // An IME may finish composing on focus loss; never route an old edit into the ordinary draft.
+                if (edit?.choice === displayedEdit?.choice && request == null && !updating) {
+                    if (edit != null) pendingEdit = edit.copy(input = changed) else creativeInput = changed
+                }
+            }, onSend = { send() },
             onStop = { error = "已停止生成"; request?.cancel() },
         )
     }

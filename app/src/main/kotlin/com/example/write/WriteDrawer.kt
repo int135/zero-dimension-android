@@ -66,11 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -153,7 +151,7 @@ internal fun WriteDrawer(
                         if (drawerVisible) customActions = listOf(CustomAccessibilityAction("收起侧栏") { close(); true })
                     },
                     drawerShape = RectangleShape,
-                    drawerContainerColor = colors.surface,
+                    drawerContainerColor = writePageSurfaceColor(),
                     drawerContentColor = colors.onSurface,
                     drawerTonalElevation = 0.dp,
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -338,16 +336,8 @@ private fun DrawerItem(label: String, icon: Int, modifier: Modifier, active: Boo
         active -> colors.primary
         else -> colors.onSurface
     }
-    val selectedTint = colors.primary.copy(alpha = .09f)
     Row(
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .drawBehind {
-                // Keep the full hit target; the square-edged selection is visually slimmer.
-                if (active) {
-                    val inset = 4.dp.toPx()
-                    drawRect(selectedTint, Offset(0f, inset), Size(size.width, size.height - inset * 2))
-                }
-            }
             .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
             .semantics {
                 selected = active

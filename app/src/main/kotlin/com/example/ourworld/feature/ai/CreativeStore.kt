@@ -958,6 +958,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
 
     suspend fun rollback(
         copy: String, thread: String, target: Long, expectedTail: Long, editor: LocalAiEditor, recall: Boolean,
+        replacement: CreativeInput? = null,
     ) = write { db ->
         db.transaction {
             // 以用户消息 ID 锁定回合，重复发送相同文字也能选中正确的切点。
@@ -990,7 +991,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             update("threads", values("summary" to "", "through" to 0, "attempted" to 0),
                 "id=? AND through>=?", arrayOf(thread, cutoff))
             update("threads", values("attempted" to 0), "id=? AND attempted>=?", arrayOf(thread, cutoff))
-            val restored = if (split) editor.copy(creativeInput = restoreCreativeInput(input.body)) else {
+            // Commit the edited retry draft together with the history cut; a crash cannot resurrect the old input.
+            val restored = if (replacement != null) editor.copy(creativeInput = replacement)
+            else if (split) editor.copy(creativeInput = restoreCreativeInput(input.body)) else {
                 editor.copy(draft = input.body, creativeInput = editor.creativeInput.copy(split = false))
             }.copy(thread = thread)
             updateEditor(this, copy, restored)
@@ -1332,9 +1335,12 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 tail(copy,start.threadId)==start.inputId && generatedAttemptCurrent(copy,generated,start.threadId,start.inputId) &&
                 readStoryState(this,copy,start.threadId,recall)==generated.guard.baseline &&
                 generatedWork(copy,start.threadId,generated.guard).basis==generated.basis
-            val confirmed = complete && problem == null
-            // 正文是否写完与状态变更是否通过校验分别保存。
-            val id = appendMessage(this, copy, start.threadId, "assistant", text, complete)
+            val stateConflict = generated != null && complete && !canFinalize
+            val finalProblem = problem ?: if (stateConflict)
+                "角色状态或上下文已变化，本轮正文仅保留为未完成，未写入角色状态；请重新发送。" else null
+            val savedComplete = complete && !stateConflict
+            val confirmed = savedComplete && finalProblem == null
+            val id = appendMessage(this, copy, start.threadId, "assistant", text, savedComplete)
             val writes = effectiveState?.writes.orEmpty().takeIf { confirmed }.orEmpty()
             var generatedChanged=0
             if(generated!=null){
@@ -1356,7 +1362,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             }
             val changed = writes.size + generatedChanged
             insertOrThrow("creative_state_turns", null, values("input_id" to start.inputId, "reply_id" to id,
-                "problem" to problem, "changed" to (liveWrites.size+generatedChanged),
+                "problem" to finalProblem, "changed" to (liveWrites.size+generatedChanged),
                 "undo_schema" to effectiveState?.schema?.encode()?.takeIf { liveWrites.isNotEmpty() }))
             StateStore.recordUndo(this, id, liveWrites)
             if (confirmed && effectiveState != null) CreativeStoryState.record(this, copy, start.threadId, id, effectiveState)
@@ -1364,8 +1370,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 if (tracking) linkInteractions(this, copy, start.inputId, id, participants)
                 recordCreativeNovelTurn(copy, start.inputId, id)
             }
-            CreativeReplySave(id,changed,problem ?: if(generated!=null && complete && !canFinalize)
-                "角色状态在正文期间已变化，本轮暂存状态未保存。" else null)
+            CreativeReplySave(id,changed,finalProblem)
         }
     }
 

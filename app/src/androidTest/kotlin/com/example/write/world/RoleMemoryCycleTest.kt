@@ -229,7 +229,7 @@ class RoleMemoryCycleTest {
             store.saveCharacter(id, null, "小白", "老师")
             val requests = mutableListOf<WorldRequest>()
             var nextState = """{"states":{
-                "角色:小林":{"/位置":"门口","/穿着":"白衬衣","/身体状况":"健康","/情绪":"开心","/动作":"招手"},
+                "角色:小林":{"/位置":"门口","/穿着":"绿外套","/身体状况":"健康","/情绪":"开心","/动作":"招手"},
                 "角色:小白":{"/位置":"窗边","/穿着":"红外套","/身体状况":"健康","/情绪":"平静","/动作":"喝茶"}
             }}"""
             var prose = """{"replies":[{"name":"小林","text":"我喝了牛奶。"}],"stateChanges":[{"target":"角色:小林","path":"/穿着","op":"set","value":"错误覆盖"}]}"""
@@ -255,11 +255,16 @@ class RoleMemoryCycleTest {
             assertEquals(2, requests.size)
             val stateWire = requests.first().messages.joinToString { it.text }
             assertTrue(FULL_CURRENT_STATE_RULE in stateWire && "学生" in stateWire && "老师" in stateWire)
-            assertFalse("绿外套" in stateWire || "evidence" in stateWire)
-            assertTrue("白衬衣" in requests.last().messages.last().text)
+            assertFalse("evidence" in stateWire)
+            val planning=org.json.JSONObject(requests.first().messages.last().text)
+            assertEquals(0,planning.getJSONArray("completedTurns").length())
+            val cue=planning.getJSONObject("currentTurn")
+            assertEquals("小林穿着绿外套。小白吃了饼。",cue.getString("userScene"))
+            assertEquals("小林",cue.getString("addressee"))
+            assertTrue("绿外套" in requests.last().messages.last().text)
             assertFalse("stateChanges" in requests.last().messages.first().text)
             assertTrue("红外套" in load().currentState(other.id))
-            assertTrue("白衬衣" in load().currentState(role.id))
+            assertTrue("绿外套" in load().currentState(role.id))
             val five = load().roleSchema
             assertEquals(listOf("/位置","/穿着","/身体状况","/情绪","/动作"), five.fields.map { it.path })
             repo.saveRoleFields(load(), StateSchema(five.fields + StateField("extra","/饮食记录",kind=StateKind.List)))

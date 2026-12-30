@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -23,8 +22,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
 import com.example.ourworld.feature.ai.CreativeScreen
@@ -34,6 +33,7 @@ import com.example.write.localai.AiSettings
 import com.example.write.localai.LocalModels
 import com.example.write.translation.TranslationLibrary
 import com.example.write.reader.ReaderScreen
+import com.example.write.reader.CreativeBookshelf
 import com.example.write.transfer.BackupScreen
 import com.example.write.workspace.ChaptersScreen
 import com.example.write.workspace.WorkspaceStore
@@ -66,7 +66,10 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !targetDark
                 }
             }
-            SideEffect { if (!reveal.isAnimating) updateSystemBars(dark) }
+            SideEffect {
+                reveal.themeCommitted(dark)
+                if (!reveal.isAnimating) updateSystemBars(dark)
+            }
             DisposableEffect(reveal) { onDispose { reveal.dispose() } }
             WriteTheme(dark = dark, bodySize = bodySize) {
                 WriteApp(worldDrafts, mailbox, dark, onExitHome = { finish() }, onBodySize = { size ->
@@ -74,7 +77,8 @@ class MainActivity : ComponentActivity() {
                     appearance.edit().putString(BODY_SIZE_PREFERENCE, size.key).apply()
                 }) { origin ->
                     val nextDark = !dark
-                    reveal.run(origin, onFinished = { updateSystemBars(nextDark) }) {
+                    val oldPageColor = if (dark) nightPageSurface else daylightPalette.surface
+                    reveal.run(origin, nextDark, oldPageColor.toArgb(), onFinished = { updateSystemBars(nextDark) }) {
                         preference = if (nextDark) "night" else "day"
                         appearance.edit().putString("theme", preference).apply()
                     }
@@ -100,6 +104,7 @@ private fun WriteApp(
     val plotNotices=remember(app){ com.example.ourworld.feature.ai.CreativeStore.get(app).plotThresholdNotices }
     com.example.ourworld.feature.ai.PlotThresholdDialog(plotNotices)
     val shelf = rememberSaveableStateHolder()
+    var shelfReset by rememberSaveable { mutableStateOf(0) }
     // 三个主页共享同一个返回栈入口，从工具页返回时保留之前点选的栏目。
     var homeTab by rememberSaveable { mutableStateOf(HomeTab.WORKS) }
     var trail by rememberSaveable(stateSaver = trailSaver) { mutableStateOf(WriteTrail()) }
@@ -156,7 +161,7 @@ private fun WriteApp(
             studioSelected = here.page == Page.STUDIO,
             worldSelected = here.page == Page.WORLD,
             creativeConfigSelected = here.page in configPages,
-            onLibrary = { exitGuard.navigate { go(Route(Page.SHELF)) } },
+            onLibrary = { exitGuard.navigate { shelfReset++; go(Route(Page.SHELF)) } },
             onContacts = { fromDrawer(Route(Page.CONTACTS)) },
             onStudio = { fromDrawer(Route(Page.STUDIO)) },
             onWorld = { fromDrawer(Route(Page.WORLD)) },
@@ -178,6 +183,7 @@ private fun WriteApp(
                                 if (here.page != Page.STUDIO || here.chapter != null) trail = trail.open(Route(Page.STUDIO))
                             } else {
                                 homeTab = tab
+                                if (tab == HomeTab.WORKS) shelfReset++
                                 if (here.page != Page.SHELF) trail = trail.open(Route(Page.SHELF))
                             }
                         }
@@ -201,14 +207,12 @@ private fun WriteApp(
                     CompositionLocalProvider(LocalCreativeNav provides nav) {
                         key(here) {
                             when (here.page) {
-                                Page.SHELF -> shelf.SaveableStateProvider(homeTab.name) {
-                                    when (homeTab) {
-                                        // Keep Works reachable without mounting the bookshelf or loading its data.
-                                        HomeTab.WORKS -> Box(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp)) {
-                                            HomeHeading(HomeTab.WORKS, openMenu)
-                                        }
-                                        HomeTab.CREATE -> Unit // restored legacy entry redirects above
-                                        HomeTab.PERSONAL -> SettingsDestination(back, onBodySize,
+                                Page.SHELF -> when (homeTab) {
+                                    // The creative source remains read/write; this entrance only reads it.
+                                    HomeTab.WORKS -> key(shelfReset) { CreativeBookshelf(openMenu) }
+                                    HomeTab.CREATE -> Unit // restored legacy entry redirects above
+                                    HomeTab.PERSONAL -> shelf.SaveableStateProvider(homeTab.name) {
+                                        SettingsDestination(back, onBodySize,
                                             onBackup = { go(Route(Page.TRANSFER)) }, onOpenMenu = openMenu)
                                     }
                                 }

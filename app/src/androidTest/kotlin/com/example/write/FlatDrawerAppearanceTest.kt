@@ -39,7 +39,7 @@ class FlatDrawerAppearanceTest {
     fun dayAndNightHaveFlatSquareEdgesAndSingleSelection() {
         val night = mutableStateOf(false)
         compose.setContent {
-            MaterialTheme(colorScheme = if (night.value) nightPalette else daylightPalette) {
+            WriteTheme(dark = night.value) {
                 WriteDrawer(true, false, false, false, false, {}, {}, {}, {}, {}, {},
                     darkTheme = night.value, onToggleTheme = { night.value = !night.value }) { open ->
                     Box(Modifier.fillMaxSize()) { OpenMenuButton(open) }
@@ -52,6 +52,7 @@ class FlatDrawerAppearanceTest {
         fun delta(a: Color, b: Color) =
             maxOf(abs(a.red-b.red), abs(a.green-b.green), abs(a.blue-b.blue))
         for ((mode, scheme) in listOf("day" to daylightPalette, "night" to nightPalette)) {
+            val drawerBackground = if (mode == "night") nightPageSurface else scheme.surface
             compose.onNodeWithText("零次元").assertIsDisplayed()
             compose.onNodeWithText("让灵感长成一个世界").assertIsDisplayed()
             compose.onNodeWithText("保持好奇，一起生长。").assertDoesNotExist()
@@ -68,7 +69,7 @@ class FlatDrawerAppearanceTest {
             val h = pixels.height
             for (x in listOf(2, w - 3)) for (y in listOf(2, h/2, h - 3)) {
                 assertTrue("The drawer must reach each outer corner in " + mode,
-                    delta(pixels[x, y], scheme.surface) < .025f)
+                    delta(pixels[x, y], drawerBackground) < .025f)
             }
             val row = book.fetchSemanticsNode().boundsInRoot
             val panel = sheet.fetchSemanticsNode().boundsInRoot
@@ -77,13 +78,13 @@ class FlatDrawerAppearanceTest {
             fun px(dp: Int) = with(compose.density) { dp.dp.toPx() }
             fun marked(x: Float, y: Float): Boolean =
                 (-2..2).any { dx -> (-2..2).any { dy ->
-                    delta(pixels[x.toInt()+dx, y.toInt()+dy], scheme.surface) > .09f
+                    delta(pixels[x.toInt()+dx, y.toInt()+dy], drawerBackground) > .09f
                 } }
             assertTrue("Missing vertical tree trunk", marked(branchStart + px(3), row.top-panel.top+px(8)))
             assertTrue("Missing branch elbow", marked(branchStart + px(14), row.center.y-panel.top))
             val x = (row.right-panel.left).toInt()-3
             val y = (row.top-panel.top).toInt()+with(compose.density) { 5.dp.roundToPx() }
-            assertTrue("Selection should reach rectangular corner", delta(pixels[x,y], scheme.surface) > .025f)
+            assertTrue("Selected branch keeps the plain drawer background", delta(pixels[x,y], drawerBackground) < .025f)
             if (InstrumentationRegistry.getArguments().getString("drawerPreviews") == "true") {
                 val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
                 File(cache, "drawer-flat-" + mode + ".png").outputStream().use {

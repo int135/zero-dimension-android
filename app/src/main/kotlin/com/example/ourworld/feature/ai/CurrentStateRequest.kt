@@ -19,6 +19,24 @@ import com.example.ourworld.feature.ai.state.mainlineStateSnapshot
 import com.example.ourworld.feature.ai.state.missingCurrentStateMessage
 import com.example.ourworld.feature.ai.state.snapshotTemplate
 import kotlinx.coroutines.flow.catch
+import org.json.JSONObject
+
+/** Request-only signal: never load a saved draft or fold this into completed history / concurrency checks. */
+internal fun statePlanningPayload(history: String, continuation: Boolean, text: String = "",
+                                  scene: String = "", speech: String = "", addressee: String? = null): String {
+    val cue = JSONObject().put("mode", if (continuation) "continue" else "input")
+    addressee?.takeIf(String::isNotBlank)?.let { cue.put("addressee", it) }
+    if (text.isNotBlank()) cue.put("text", text)
+    if (!continuation && scene.isNotBlank()) cue.put("userScene", scene)
+    if (!continuation && speech.isNotBlank()) cue.put("userSpeech", speech)
+    return JSONObject(history).put("currentTurn", cue).toString()
+}
+
+internal fun mainlineStatePlanningPayload(history: String, text: String, input: CreativeInput?, keepDraft: Boolean): String {
+    val sent = input?.takeIf { it.split && !keepDraft }
+    return statePlanningPayload(history, keepDraft, text = if (sent == null) text else "",
+        scene = sent?.scene.orEmpty(), speech = sent?.dialogue.orEmpty())
+}
 
 /** Both editors use the same field definitions for generation and validation. */
 internal class CurrentStateRequest(

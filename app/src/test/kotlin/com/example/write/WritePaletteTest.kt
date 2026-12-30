@@ -29,7 +29,8 @@ class WritePaletteTest {
         assertEquals(Color(0xFFCEA9FF), night.primary)
         assertEquals(Color(0xFF39294F), night.primaryContainer)
         assertEquals(Color(0xFFDDCFFF), night.onSurface)
-        assertEquals(Color(0xFF151020), night.background)
+        assertEquals(Color(0xFF0B0712), night.background)
+        assertEquals(Color(0xFF120D1B), nightPageSurface)
         assertEquals(Color(0xFF21192F), night.surface)
         assertEquals(.65f, SelectedSurfaceOpacity, .001f)
         for (colors in listOf(daylightPalette, nightPalette)) {
@@ -42,7 +43,7 @@ class WritePaletteTest {
 
     @Test fun nightTextInputBubbleMenuAndSelectionAllRetainContrast() {
         val palette = nightPalette
-        val backgrounds = listOf(palette.background, palette.surface, palette.surfaceContainerLow,
+        val backgrounds = listOf(palette.background, nightPageSurface, palette.surface, palette.surfaceContainerLow,
             palette.surfaceContainer, palette.surfaceContainerHigh, palette.surfaceContainerHighest, palette.surfaceBright)
         for (background in backgrounds) {
             assertTrue(contrast(palette.onSurface, background) >= 4.5)

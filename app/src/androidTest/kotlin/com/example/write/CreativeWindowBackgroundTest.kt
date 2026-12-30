@@ -51,7 +51,7 @@ class CreativeWindowBackgroundTest {
                         assertTrue("App-owned system navigation inset must not revert to surface ($mode)",
                             close(at(bottom + 3), at(bottom - 3), 3f))
                     assertTrue("Preserve the original top color rather than flattening the whole UI ($mode)",
-                        close(at(5), palette.surface, 4f))
+                        close(at(5), if (mode == "night") nightPageSurface else palette.surface, 4f))
                 }
             }
         } finally {

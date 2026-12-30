@@ -3,6 +3,7 @@ package com.example.write.world
 import com.example.ourworld.feature.ai.state.*
 import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.CurrentStateRequest
+import com.example.ourworld.feature.ai.statePlanningPayload
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,8 +40,9 @@ internal fun WorldTurn.remapRoleStates(before: StateSchema, after: StateSchema):
 }
 
 /** Only prior turns witnessed by the current group can inform the shared request.
- * Never include the pending input, private mail or a previous memory cycle. */
-internal fun World.currentStateRequest(): CurrentStateRequest {
+ * Only the just-sent shared input is a separate cue; no private mail or saved drafts. */
+internal fun World.currentStateRequest(text: String = "", continuation: Boolean = false,
+                                       input: WorldInput? = null, addressee: String? = null): CurrentStateRequest {
     val cast = present
     val ids = cast.map { it.id }
     val cycle = requireNotNull(activeConversation).memoryCycle
@@ -60,11 +62,14 @@ internal fun World.currentStateRequest(): CurrentStateRequest {
     val payload = JSONObject().put("roles", JSONArray(roles)).put("place", place)
         .put("completedTurns", JSONArray(turns))
     if (cycle <= 1L && mainline.isNotBlank()) payload.put("overviews", JSONArray().put(inheritedOverviewForPrompt()))
-    return CurrentStateRequest(roleBaseline(cast), payload.toString())
+    return CurrentStateRequest(roleBaseline(cast), statePlanningPayload(payload.toString(), continuation,
+        scene = input?.scene.orEmpty(), speech = input?.dialogue ?: text, addressee = addressee))
 }
 
-internal suspend fun World.generateRoleStates(model: WorldModel, ensureCurrent: suspend () -> Unit): Map<String, String> {
-    val request = currentStateRequest()
+internal suspend fun World.generateRoleStates(model: WorldModel, text: String, continuation: Boolean,
+                                             input: WorldInput?, addressee: String?,
+                                             ensureCurrent: suspend () -> Unit): Map<String, String> {
+    val request = currentStateRequest(text, continuation, input, addressee)
     val changes = request.generate { outgoing ->
         if (outgoing.correction != null) ensureCurrent()
         model.complete(WorldRequest(present, null, outgoing.messages, present.map { it.name }.toSet(),

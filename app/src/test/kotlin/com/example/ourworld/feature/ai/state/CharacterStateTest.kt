@@ -115,8 +115,13 @@ class CharacterStateTest {
     }
 
     @Test fun explicitFactsRequireActualActionsAndSeparateRoles() {
-        val both = baseline.copy(owners = listOf(role, role.copy(id = "b", name = "小白")))
-        val facts = both.explicitFacts("小蓝穿着白外套，吃了面。小白正在看书。她喝了茶。")
+        val defaults = baseline.copy(owners = listOf(role, role.copy(id = "b", name = "小白")))
+        val scene = "小蓝穿着白外套，吃了面。小白正在看书。她喝了茶。"
+        assertEquals(listOf("白外套", "看书"), defaults.explicitFacts(scene).map { it.value })
+        // The five-field preset no longer includes meals. Only extract them when actually configured.
+        val both = defaults.copy(schema = StateSchema(defaults.schema.fields +
+            StateField("built-in:meals", "/饮食记录", kind = StateKind.List)))
+        val facts = both.explicitFacts(scene)
         assertEquals(listOf("白外套", "面", "看书"), facts.map { it.value })
         assertEquals(listOf("角色:小蓝", "角色:小蓝", "角色:小白"), facts.map { it.target })
         assertTrue(both.explicitFacts("小白没吃饭。小蓝想喝咖啡。小蓝吃了蛋糕吗？“小蓝穿着雨衣。”").isEmpty())

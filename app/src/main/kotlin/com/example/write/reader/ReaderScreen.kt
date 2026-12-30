@@ -23,6 +23,7 @@ import com.example.write.LocalWriteDarkTheme
 import com.example.write.LocalWriteBodySize
 import com.example.write.daylightPalette
 import com.example.write.nightPalette
+import com.example.write.nightPageSurface
 import com.example.write.workspace.WorkspaceStore
 import com.example.write.translation.TranslationParagraph
 import kotlinx.coroutines.CancellationException
@@ -99,7 +100,10 @@ fun ReaderScreen(
             var pins by remember { mutableStateOf(book.pins) }
             var chrome by rememberSaveable { mutableStateOf(true) }
             MaterialTheme(colorScheme = readerPalette(style.paper)) {
-                Surface(Modifier.fillMaxSize().testTag("reader.screen")) {
+                val colors = MaterialTheme.colorScheme
+                Surface(Modifier.fillMaxSize().testTag("reader.screen"),
+                    color = if (style.paper == 2) nightPageSurface else colors.surface,
+                    contentColor = colors.onSurface) {
                     key(jump) {
                         var initial by remember { mutableStateOf<Page?>(null) }
                         var unavailable by remember { mutableStateOf(false) }

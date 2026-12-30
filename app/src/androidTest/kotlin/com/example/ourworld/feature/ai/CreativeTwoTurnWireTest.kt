@@ -34,7 +34,11 @@ class CreativeTwoTurnWireTest {
     @Test fun plainSecondTurnWithMemory()=exercise(false,true,plainSecond=true)
     @Test fun blankInnerReplyDoesNotCommitOrConsumeDraft()=exercise(false,true,blankInner=true)
 
-    private fun exercise(auto:Boolean,memory:Boolean,plainSecond:Boolean=false,blankInner:Boolean=false,restart:Boolean=false) {
+    @Test fun cancellingLastTurnEditKeepsHistoryAndTheNextSendAppends()=exercise(false,false,editAction="cancel")
+    @Test fun resendingLastTurnEditReplacesOnlyTheTarget()=exercise(false,false,editAction="resend")
+
+    private fun exercise(auto:Boolean,memory:Boolean,plainSecond:Boolean=false,blankInner:Boolean=false,restart:Boolean=false,
+                         editAction:String?=null) {
         val base=InstrumentationRegistry.getInstrumentation().targetContext
         val nonce=UUID.randomUUID().toString()
         val dir=File(base.cacheDir,"two-turn-fixture-"+nonce).also{check(it.mkdir())}
@@ -140,7 +144,39 @@ class CreativeTwoTurnWireTest {
         val first="小林，灯塔的门开了吗？"; val second="那现在灯亮了吗？"
         submit(first)
         ui.waitUntil(10000){ui.onAllNodesWithText(answers[0]).fetchSemanticsNodes().isNotEmpty()}
+        if (editAction != null) {
+            ui.waitUntil(10000){ui.onAllNodes(hasText("撤回并编辑") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("撤回并编辑").performClick()
+            field.assertTextContains(first)
+            val turnId=runBlocking { store.threads(copy.id).single().id }
+            val original=runBlocking { repo.history(turnId) }
+            assertEquals(2,original.size)
+            if (editAction=="cancel") {
+                ui.onNodeWithTag("creative.split").performClick()
+                field.performTextReplacement("仅供预览的动作。")
+                ui.onNodeWithTag("creative.split").performClick()
+                field.performTextReplacement("")
+                ui.onNodeWithText("取消编辑").assertIsEnabled().performClick()
+                ui.onNodeWithText("撤回并编辑").assertIsEnabled()
+                ui.onNodeWithTag("creative.send",useUnmergedTree=true).assertIsNotEnabled()
+                ui.onNodeWithTag("creative.split").performClick()
+                field.assert(hasSetTextAction() and !hasText("仅供预览的动作。"))
+                ui.onNodeWithTag("creative.split").performClick()
+                assertEquals(original, runBlocking { repo.history(turnId) })
+                assertFalse(runBlocking { store.editor(copy.id).creativeInput.hasText })
+                assertEquals(1,normal.size)
+            }
+        }
         submit(second)
+        if (editAction=="resend") {
+            ui.waitUntil(10000){ui.onAllNodes(hasText("撤回并编辑") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
+            val history=runBlocking{repo.history(store.threads(copy.id).single().id)}
+            assertEquals(listOf("【我说】\n"+second,answers[1]),history.map{it.text})
+            val wire=normal.last().getJSONArray("messages")
+            assertEquals(2,wire.length())
+            assertFalse(first in wire.toString())
+            return
+        }
         if (blankInner) {
             ui.waitUntil(10000){ui.onAllNodesWithText("模型没有返回正文",substring=true).fetchSemanticsNodes().isNotEmpty()}
             field.assertTextContains(second)

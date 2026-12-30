@@ -6,9 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.StringReader
 
-internal const val FULL_CURRENT_STATE_RULE = "为接下来的正文创作准备素材，逐个角色生成完整、具体、彼此一致的当前状态。结合角色设定、已有状态、剧情和概要，以最新进展更新变化，未变化的具体值原样沿用。缺少依据时主动创作符合情境的细节，即使没有任何参考也要填全。不要用“未知”“不详”“待定”等占位，只填写本轮模板列出的字段，内容要能直接写进正文。"
+internal const val FULL_CURRENT_STATE_RULE = "先为本轮正文准备每个角色完整、具体的状态，再由正文描写这一步。结合角色设定、轮初状态、已完成剧情，以及 currentTurn 中已发送的本轮输入。场景里明确发生的事记到对应角色；“我说”是用户已说的话，可引发在场角色的即时反应，但不能把话中的愿望、提问或假设记成已经发生。续写时根据已有剧情规划合理的下一步；若只是询问或没有变化，允许状态不变。没有初始资料时也要创作符合情境的具体初值，不用“未知”“不详”“待定”，只填本轮模板。"
 internal const val FULL_CURRENT_STATE_PROTOCOL = "只返回一个 JSON 对象，按下方格式逐项填写 states 中的每个角色和字段。键名原样保留，类型标记替换为具体值。数值和真假使用 JSON 数字和布尔值，文字列表使用字符串数组，确实没有条目时填 []。不得省略、删除或新增字段。"
-internal const val EXISTING_STATE_RULE = "已有具体值的字段，只有后续剧情明确发生变化才更新。其余逐字照抄，列表也要保持原样，包括空数组，不得自行增删条目。只为尚无具体值的字段创作细节。"
+internal const val EXISTING_STATE_RULE = "旧状态是本轮的起点，不是必须照抄的答案。逐个角色、逐个字段判断：本轮行动或反应改变了什么，就填写变化后的具体值；没有改变的值原样保留，不为制造差异而改变衣着、身体或物品等。不要把尚未发生的计划提前记作事实。"
 internal const val STATE_REPAIR_RULE = "上次状态未通过校验。请按给定格式重新生成完整 JSON，逐项检查类型、遗漏和占位值，缺少资料的字段由你创作具体内容。"
 
 internal const val STATE_PLAN_RECEIVE_LIMIT = 16_000

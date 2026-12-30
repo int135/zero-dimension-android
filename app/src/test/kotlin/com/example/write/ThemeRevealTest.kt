@@ -13,7 +13,7 @@ class ThemeRevealTest {
     }
 
     @Test fun oldTransitionExpandsFromButtonToFarthestCorner() {
-        assertEquals(400L, THEME_REVEAL_DURATION_MS)
+        assertEquals(500L, THEME_REVEAL_DURATION_MS)
         assertEquals(501f, themeRevealRadius(300, 400, 0f, 0f), 0.01f)
         assertEquals(251f, themeRevealRadius(300, 400, 150f, 200f), 0.01f)
         assertEquals(501f, themeRevealRadius(300, 400, 300f, 400f), 0.01f)

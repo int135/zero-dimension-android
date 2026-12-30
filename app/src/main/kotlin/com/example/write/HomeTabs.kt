@@ -33,8 +33,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 internal enum class HomeTab(val label: String, val icon: Int) {
-    WORKS("作品", R.drawable.ic_tab_works),
-    CREATE("创作", R.drawable.ic_home_drawer_sparkles),
+    WORKS("作品", R.drawable.ic_home_library),
+    CREATE("创作", R.drawable.ic_mainline_page),
     PERSONAL("个人", R.drawable.ic_tab_personal),
 }
 

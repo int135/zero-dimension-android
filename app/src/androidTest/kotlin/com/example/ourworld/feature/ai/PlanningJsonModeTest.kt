@@ -110,7 +110,8 @@ class PlanningJsonModeTest {
             assertEquals(2,turns.length())
             assertEquals(listOf(a1,a2),(0 until turns.length()).map{turns.getJSONObject(it).getString("assistantReply")})
             assertEquals(listOf(u1,u2),(0 until turns.length()).map{turns.getJSONObject(it).getString("userScene")})
-            assertFalse(input.dialogue in messages.getJSONObject(messages.length()-1).getString("content"))
+            assertFalse(input.dialogue in turns.toString())
+            assertEquals(input.dialogue, plan.fixtureGenerationData().getJSONObject("currentTurn").getString("userSpeech"))
             assertEquals("disabled",plan.getJSONObject("thinking").getString("type"))
             val final=f.requests[1]
             assertFalse(final.has("response_format"))
@@ -131,7 +132,7 @@ class PlanningJsonModeTest {
             assertEquals(2,f.requests.size)
             assertExtractionWire(f.requests[0])
             assertEquals(0,f.requests[0].fixtureCompletedTurns().length())
-            assertFalse(input.dialogue in f.requests[0].toString())
+            assertEquals(input.dialogue, f.requests[0].fixtureGenerationData().getJSONObject("currentTurn").getString("userSpeech"))
             assertFalse(f.requests[1].has("response_format"))
             assertTrue("蓝色外套" in f.requests[1].fixtureSystem())
             val thread=f.store.threads(f.copy.id).single().id
@@ -145,7 +146,8 @@ class PlanningJsonModeTest {
             val prior=f.requests[2].fixtureCompletedTurns().getJSONObject(0)
             assertEquals(input.dialogue,prior.getString("userSpeech"))
             assertEquals("林栀点点头。",prior.getString("assistantReply"))
-            assertFalse(next.dialogue in f.requests[2].toString())
+            assertFalse(next.dialogue in prior.toString())
+            assertEquals(next.dialogue, f.requests[2].fixtureGenerationData().getJSONObject("currentTurn").getString("userSpeech"))
             assertFalse(f.requests[2].has("thinking"))
             assertFalse(f.requests[3].has("response_format"))
             assertEquals("蓝色外套",JSONObject(f.repo.stateBaseline(thread).owners.single().snapshot.json).getString("穿着"))

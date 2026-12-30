@@ -8,7 +8,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 
 /** Exact latest user-approved mainline full-state generation wording. */
-internal const val APPROVED_HISTORY_EXTRACTION = "为接下来的正文创作准备素材，逐个角色生成完整、具体、彼此一致的当前状态。结合角色设定、已有状态、剧情和概要，以最新进展更新变化，未变化的具体值原样沿用。缺少依据时主动创作符合情境的细节，即使没有任何参考也要填全。不要用“未知”“不详”“待定”等占位，只填写本轮模板列出的字段，内容要能直接写进正文。"
+internal const val APPROVED_HISTORY_EXTRACTION = "先为本轮正文准备每个角色完整、具体的状态，再由正文描写这一步。结合角色设定、轮初状态、已完成剧情，以及 currentTurn 中已发送的本轮输入。场景里明确发生的事记到对应角色；“我说”是用户已说的话，可引发在场角色的即时反应，但不能把话中的愿望、提问或假设记成已经发生。续写时根据已有剧情规划合理的下一步；若只是询问或没有变化，允许状态不变。没有初始资料时也要创作符合情境的具体初值，不用“未知”“不详”“待定”，只填本轮模板。"
 internal const val APPROVED_HISTORY_CONTRACT = "只返回一个 JSON 对象，按下方格式逐项填写 states 中的每个角色和字段。键名原样保留，类型标记替换为具体值。数值和真假使用 JSON 数字和布尔值，文字列表使用字符串数组，确实没有条目时填 []。不得省略、删除或新增字段。"
 // Retired sparse protocol must not be sent by either editor.
 internal const val APPROVED_SCENE_EXTRACTION = "逐个角色生成当前状态。参考已有角色设定、已完成剧情和概要，以最新进展为准，未变化的字段保留原值。空状态需要初始化，首次填写也算变化；没有参考文本时自行生成合理的初始状态。"

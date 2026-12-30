@@ -265,7 +265,7 @@ internal class WorldRepository(
                 currentCoroutineContext().ensureActive()
                 if (store.read().active != this) throw ApiError(409, "会话或角色已更改，请重新发送。")
             }
-            val staged = generateRoleStates(route, ::ensureCurrent)
+            val staged = generateRoleStates(route, text, continuation, splitInput, speakers.second, ::ensureCurrent)
             ensureCurrent()
             staged
         } else emptyMap()

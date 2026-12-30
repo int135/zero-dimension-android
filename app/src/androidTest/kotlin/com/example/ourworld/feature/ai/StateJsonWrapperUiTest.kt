@@ -125,7 +125,8 @@ class StateJsonWrapperUiTest {
                         req.fixtureAssertExtractionRequest()
                         assertEquals(4,req.fixtureGenerationData().getJSONArray("roles").length())
                         assertEquals(0,req.fixtureCompletedTurns().length())
-                        assertFalse("hi" in req.getJSONArray("messages").getJSONObject(1).getString("content"))
+                        assertEquals("hi", req.fixtureGenerationData().getJSONObject("currentTurn").getString("userSpeech"))
+                        assertFalse("hi" in req.fixtureCompletedTurns().toString())
                         return req.fixtureReply(raw)
                     }
                     assertFalse(req.has("response_format"))
