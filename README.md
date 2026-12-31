@@ -1,6 +1,6 @@
-# 拾墨 · Write
+# Zero · Write
 
-独立 Android 写作应用，默认离线，启动即书库。一个 `:app` 模块，独立包名 `com.example.write`。本机模式不依赖 OurWorld 项目、账号、服务器或 API 密钥。可以与原客户端并存，不会自动读取旧应用的私有目录。
+独立 Android 写作应用，默认离线。一个 `:app` 模块，独立包名 `com.example.write`。
 
 ## 开始写作
 
