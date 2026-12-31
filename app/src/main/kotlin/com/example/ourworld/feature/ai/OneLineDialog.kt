@@ -45,6 +45,7 @@ internal fun OneLineDialog(
     source: suspend (String) -> StorySource,
     validate: suspend (StoryDraft) -> Unit,
     generate: suspend (StoryPrompt) -> String,
+    prepare: suspend (StoryDraft, Int) -> StorySegmentState? = { _, _ -> null },
     save: suspend (StoryDraft) -> Unit,
     onClose: (String?) -> Unit,
 ) {
@@ -57,6 +58,7 @@ internal fun OneLineDialog(
     var loaded by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var planning by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -95,7 +97,10 @@ internal fun OneLineDialog(
                     checkpoint(initial)
                     draft = initial
                 }
-                OneLineWriter(online) { turn ->
+                OneLineWriter(online, prepare = { segment, words ->
+                    planning = true
+                    try { prepare(segment, words) } finally { planning = false }
+                }) { turn ->
                     validate(initial)
                     generate(turn)
                 }.write(initial) { updated ->
@@ -160,6 +165,7 @@ internal fun OneLineDialog(
                         legacy -> "旧版预览"
                         current.finished -> "完成"
                         !active -> "已暂停"
+                        planning -> "正在生成第 ${current.parts.size + 1} 段的角色状态"
                         else -> "正在写第 ${current.parts.size + 1} 段"
                     }
                     Text("$stage · ${current.count} / ${current.target} 汉字",

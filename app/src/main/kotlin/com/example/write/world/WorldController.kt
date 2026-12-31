@@ -207,10 +207,10 @@ internal class WorldController(
     // Keep locally painted conversation location, selection, raw turns and drafts intact.
     fun refreshPlotReferences(copy:String,persisted:World?) {
         if(busy || address.copy!=copy || persisted==null) return
-        val references=persisted.turns.associate { it.id to it.plotReference }
+        val references=persisted.turns.associateBy { it.id }
         book=book.copy(worlds=book.worlds.map { world ->
             if(world.id!=copy)world else world.copy(turns=world.turns.map { turn->
-                if(references.containsKey(turn.id))turn.copy(plotReference=references[turn.id]) else turn
+                references[turn.id]?.let { turn.copy(plotReference=it.plotReference, sessionReference=it.sessionReference) } ?: turn
             })
         })
     }
@@ -226,6 +226,7 @@ internal class WorldController(
         private set
     var busy by mutableStateOf(false)
         private set
+    val pendingStates get() = repository.pendingStates
     var sending by mutableStateOf(false)
         private set
     var continuing by mutableStateOf(false)

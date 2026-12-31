@@ -251,7 +251,7 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
     var showPlot by remember(world?.id,world?.activeConversationId){mutableStateOf(false)}
     if(showPlot) {
         val snapshot=world?.localTurns?.lastOrNull()?.let { turn ->
-            turn.plotReference?.let { PlotReference("同副本全文概要",it) } ?: PlotReference(recorded=false)
+            turn.plotReference?.let { PlotReference("同副本全文概要",it,session=turn.sessionReference) } ?: PlotReference(recorded=false)
         }
         PlotReferenceDialog(snapshot){showPlot=false}
     }
@@ -277,11 +277,14 @@ private fun WorldComposer(copy: World?, scene: World?, world: World?, ui: WorldC
                     "world.invite") { show(WorldPanel.INVITE) }
                 key(world?.id, world?.activeConversationId) {
                     var inspect by remember { mutableStateOf(false) }
-                    com.example.write.RoleMemoryTool(world?.memoryEnabled, enabled && world != null,
-                        "world.role-memory", "场景当前会话", onInspect = { inspect = true }) {
+                    val staged by ui.pendingStates.collectAsState()
+                    val pending = staged?.takeIf { ui.sending && world?.memoryEnabled == true &&
+                        it.copy == world.id && it.session == world.activeConversationId }
+                    com.example.write.RoleMemoryTool(world?.memoryEnabled, (enabled && world != null) || pending != null,
+                        "world.role-memory", "场景当前会话", onInspect = { inspect = true }, inspectOnly = pending != null) {
                         if (world != null) ui.toggleMemory(world)
                     }
-                    if (inspect && world != null) WorldMemoryDetails(world, ui) { inspect = false }
+                    if (inspect && world != null) WorldMemoryDetails(world, ui, pending?.values) { inspect = false }
                 }
                 WorldComposerTool(R.drawable.ic_world_more, "操作", enabled && copy != null,
                     "world.more") { show(WorldPanel.ACTIONS) }
@@ -337,7 +340,7 @@ private fun WorldComposerTool(icon: Int, label: String, enabled: Boolean, tag: S
 
 // 仅展示当前会话在场角色的已验证快照。
 @Composable
-private fun WorldMemoryDetails(world: World, ui: WorldController, close: () -> Unit) {
+private fun WorldMemoryDetails(world: World, ui: WorldController, pending: Map<String, String>?, close: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val schema = remember(world) { world.roleSchema }
     if (editing) {
@@ -347,9 +350,10 @@ private fun WorldMemoryDetails(world: World, ui: WorldController, close: () -> U
     }
     AlertDialog(onDismissRequest = close, title = { Text("当前会话角色状态") }, text = {
         LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (pending != null) item { Text("正文生成中。本轮状态已写入，若正文中断将恢复上一轮。") }
             if (world.present.isEmpty()) item { Text("请先邀请角色。") }
             items(world.present, key = { it.id }) { role ->
-                val state = org.json.JSONObject(world.currentState(role.id))
+                val state = org.json.JSONObject(pending?.get(role.id) ?: world.currentState(role.id))
                 Column {
                     Text(role.name, style = MaterialTheme.typography.titleSmall)
                     if (schema.fields.isEmpty()) Text("尚未设置状态字段")

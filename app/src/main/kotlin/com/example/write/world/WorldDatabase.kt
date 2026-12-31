@@ -7,6 +7,7 @@ import com.example.ourworld.feature.ai.activeCreativeCopy
 import com.example.ourworld.feature.ai.CreativeStore
 import com.example.ourworld.feature.ai.playerRoleFor
 import com.example.ourworld.feature.ai.queryList
+import com.example.ourworld.feature.ai.normalizePlotSummary
 import com.example.ourworld.feature.ai.values
 import com.example.write.novel.recordSceneNovelTurn
 import com.example.write.contacts.contactExchanges
@@ -49,6 +50,7 @@ internal fun encodeTurn(turn: WorldTurn): String = JSONObject()
     .apply { if (turn.memoryCycle != 0L) put("memoryCycle", turn.memoryCycle) }
     .apply { if (turn.roleStates.isNotEmpty()) put("roleStates", JSONObject(turn.roleStates)) }
     .apply { turn.plotReference?.let { put("plotReference",it) } }
+    .apply { if (turn.sessionReference.isNotBlank()) put("sessionReference", turn.sessionReference) }
     .apply { turn.splitInput?.let { put("splitInput", JSONObject().put("scene", it.scene).put("dialogue", it.dialogue)) } }
     .apply { if (turn.replies.isEmpty() && turn.userText.isNotBlank()) put("withdrawnReplies", true) }
     .put("replies", JSONArray().apply {
@@ -73,7 +75,7 @@ internal fun decodeTurn(value: String, event: WorldVisit, conversationId: String
         }, event.tick, event.time, event.witnesses, conversationId, splitInput, json.opt("plotReference") as? String,
         json.optJSONObject("roleStates")?.let { states ->
             states.keys().asSequence().associateWith { states.getString(it) }
-        }.orEmpty(), json.optLong("memoryCycle"))
+        }.orEmpty(), json.optLong("memoryCycle"), json.optString("sessionReference"))
 }
 
 /**
@@ -113,6 +115,37 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
     override suspend fun syncPlot(copy:String) { store.plotSync.sync(copy) }
     override fun plotTurnCommitted(copy:String) { store.plotSync.request(copy) }
     override fun contactHistory(copy: String, roles: List<String>) = transaction { contactExchanges(copy, recipients = roles) }
+
+    override fun sessionOverview(world: World): String = transaction {
+        val session = world.activeConversationId ?: return@transaction ""
+        queryList("""SELECT p.local_text,EXISTS(SELECT 1 FROM plot_turn q WHERE q.copy_id=p.copy_id
+            AND q.kind=1 AND q.scope=p.scope AND q.seq>p.seq)
+            FROM plot_step p JOIN copies c ON c.id=p.copy_id
+            WHERE p.copy_id=? AND p.kind=1 AND p.scope=? AND c.auto_overview=1
+            AND p.seq>(SELECT plot_floor FROM overview_reset WHERE singleton=1)
+            ORDER BY p.seq DESC LIMIT 1""", arrayOf(world.id, session)) {
+            val text = normalizePlotSummary(getString(0))
+            if (getInt(1) != 0 && text.isNotBlank()) "已保存到上次整理进度，后续以最近正文为准。\n" + text else text
+        }.singleOrNull().orEmpty()
+    }
+
+    override fun stageStates(before: World, turnId: String, states: Map<String, String>) = transaction {
+        if (readBook().active != before || !before.memoryEnabled)
+            throw ApiError(409, "会话或角色已更改，请重新发送。")
+        val session = requireNotNull(before.activeConversationId)
+        val json = JSONObject(states).toString()
+        requireChatStorage(json)
+        insertOrThrow("scene_state_attempts", null, values("id" to turnId, "copy_id" to before.id,
+            "conversation_id" to session, "states" to json))
+        val stored = queryList("SELECT states FROM scene_state_attempts WHERE id=?", arrayOf(turnId)) {
+            JSONObject(getString(0))
+        }.single()
+        stored.keys().asSequence().associateWith { stored.getString(it) }
+    }
+
+    override fun discardStates(turnId: String) {
+        store.writableDatabase.delete("scene_state_attempts", "id=?", arrayOf(turnId))
+    }
 
     private fun SQLiteDatabase.readBook(): WorldBook {
         val ids = queryList("SELECT id,name FROM copies ORDER BY rowid") { World(getString(0), getString(1)) }
@@ -234,14 +267,25 @@ internal class WorldDatabase(private val store: CreativeStore) : WorldStore {
                     "copy_id=? AND id=?", arrayOf(after.id, session.id)) == 1)
                 // 只重写含状态的回合，保留原文、角色、剧情引用和撤回顺序。
                 val prior = before.turns.associateBy { it.id }
-                for (turn in after.turns) if (turn.conversationId == session.id && prior[turn.id] != turn) {
-                    check(update("scene_events", values("turn" to encodeTurn(turn)),
-                        "copy_id=? AND tick=? AND rewound=0", arrayOf(after.id, turn.tick.toString())) == 1)
+                compileStatement("""UPDATE scene_events SET turn=?, state_revision=state_revision+1
+                    WHERE copy_id=? AND tick=? AND rewound=0""").use { statement ->
+                    for (turn in after.turns) if (turn.conversationId == session.id && prior[turn.id] != turn) {
+                        check(prior.getValue(turn.id).withoutRoleState() == turn.withoutRoleState())
+                        statement.bindString(1, encodeTurn(turn))
+                        statement.bindString(2, after.id)
+                        statement.bindLong(3, turn.tick)
+                        check(statement.executeUpdateDelete() == 1)
+                    }
                 }
             }
         }
         if (after.tick > before.tick) {
             val turn = after.turns.lastOrNull()?.takeIf { it.tick == after.tick }
+            if (turn != null && before.memoryEnabled) {
+                if (delete("scene_state_attempts", "id=? AND copy_id=? AND conversation_id=?",
+                        arrayOf(turn.id, before.id, turn.conversationId)) != 1)
+                    throw ApiError(409, "本轮角色状态已失效，请重新发送。")
+            }
             val attendees = turn?.witnesses ?: after.visits.last().witnesses
             insertOrThrow("scene_events", null, values("copy_id" to after.id, "tick" to after.tick,
                 "place" to after.place, "clock_label" to after.time, "witnesses" to JSONArray(attendees).toString(),

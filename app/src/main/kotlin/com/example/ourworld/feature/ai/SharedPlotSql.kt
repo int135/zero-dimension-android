@@ -8,6 +8,7 @@ internal fun createSharedPlot(db: SQLiteDatabase) {
     createOverviewReset(db)
     db.execSQL("""CREATE TABLE plot_reference(input_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         source_label TEXT NOT NULL, full_text TEXT NOT NULL, early_text TEXT NOT NULL)""")
+    createSessionReferences(db)
     db.execSQL("""CREATE TABLE plot_turn(seq INTEGER PRIMARY KEY AUTOINCREMENT,copy_id TEXT NOT NULL REFERENCES copies(id) ON DELETE CASCADE,
         kind INTEGER NOT NULL,scope TEXT NOT NULL,question INTEGER,answer INTEGER,tick INTEGER,legacy INTEGER NOT NULL)""")
     db.execSQL("CREATE INDEX plot_turn_copy ON plot_turn(copy_id,seq)")
@@ -47,10 +48,7 @@ internal fun createSharedPlot(db: SQLiteDatabase) {
           AND seq>=(SELECT MIN(seq) FROM plot_turn WHERE answer=NEW.id OR question=NEW.id);
         ${restoreLocal("SELECT scope FROM plot_turn WHERE question=NEW.id OR answer=NEW.id","(SELECT answer FROM plot_turn WHERE question=NEW.id OR answer=NEW.id)")}
         DELETE FROM plot_turn WHERE NEW.complete=0 AND (answer=NEW.id OR question=NEW.id); END""")
-    db.execSQL("""CREATE TRIGGER plot_scene_edit AFTER UPDATE OF turn ON scene_events
-        WHEN NEW.turn IS NOT NULL AND NEW.turn IS NOT OLD.turn AND NEW.rewound=0 BEGIN
-        UPDATE plot_revision SET revision=revision+1,unsafe_legacy=1 WHERE copy_id=NEW.copy_id;
-        DELETE FROM plot_step WHERE copy_id=NEW.copy_id AND seq>=(SELECT seq FROM plot_turn WHERE copy_id=NEW.copy_id AND tick=NEW.tick); END""")
+    installScenePlotEditTrigger(db)
     db.execSQL("""CREATE TABLE plot_attempt(copy_id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE,
         head INTEGER NOT NULL,through_seq INTEGER NOT NULL,epoch INTEGER NOT NULL,issue TEXT NOT NULL DEFAULT '')""")
     db.execSQL("""CREATE TRIGGER plot_config AFTER UPDATE OF auto_overview,selected ON copies
@@ -84,6 +82,18 @@ internal fun createSharedPlot(db: SQLiteDatabase) {
         INSERT INTO $cols SELECT t.copy_id,0,t.id,q.id,a.id,NULL,0 FROM messages a JOIN messages q ON q.id=NEW.input_id
         AND q.role='user' AND q.complete=1 AND q.thread_id=a.thread_id JOIN threads t ON t.id=a.thread_id
         WHERE a.id=NEW.reply_id AND a.role='assistant' AND a.complete=1 AND trim(a.body)<>''; END""")
+}
+
+// The scene JSON holds dialogue and role state together. Only a verified state-only write
+// increments this counter. Ordinary edits and withdrawals still invalidate the shared plot.
+internal fun installScenePlotEditTrigger(db: SQLiteDatabase) {
+    db.execSQL("ALTER TABLE scene_events ADD COLUMN state_revision INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("DROP TRIGGER IF EXISTS plot_scene_edit")
+    db.execSQL("""CREATE TRIGGER plot_scene_edit AFTER UPDATE OF turn ON scene_events
+        WHEN NEW.turn IS NOT NULL AND NEW.turn IS NOT OLD.turn AND NEW.rewound=0
+        AND NEW.state_revision=OLD.state_revision BEGIN
+        UPDATE plot_revision SET revision=revision+1,unsafe_legacy=1 WHERE copy_id=NEW.copy_id;
+        DELETE FROM plot_step WHERE copy_id=NEW.copy_id AND seq>=(SELECT seq FROM plot_turn WHERE copy_id=NEW.copy_id AND tick=NEW.tick); END""")
 }
 
 internal data class OverviewReset(val version:Long=0,val messageFloor:Long=0,val plotFloor:Long=0)

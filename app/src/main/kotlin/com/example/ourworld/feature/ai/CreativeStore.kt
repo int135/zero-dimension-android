@@ -9,6 +9,7 @@ import com.example.ourworld.core.data.ApiError
 import com.example.ourworld.feature.ai.state.StateCommit
 import com.example.ourworld.feature.ai.state.StatePlanChange
 import com.example.ourworld.feature.ai.state.prepareCurrentStateCommit
+import com.example.ourworld.feature.ai.state.onStage
 import com.example.ourworld.feature.ai.state.concreteStateValue
 import com.example.ourworld.feature.ai.state.sameStateValue
 import com.example.ourworld.feature.ai.state.stateValue
@@ -61,7 +62,7 @@ private data class CreativeRollbackInput(val body: String, val split: Boolean?)
 
 // 创作记录与原助手分库，副本是所有会话读写和检索的边界。
 internal class CreativeStore private constructor(context: Context) : SQLiteOpenHelper(
-    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 34,
+    context, File(context.noBackupFilesDir, "ai-creative.db").absolutePath, null, 37,
 ) {
     private val app = context.applicationContext
     val plotThresholdNotices=PlotThresholdNotices()
@@ -89,6 +90,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         // Any staged batch surviving a process shutdown never got its completed
         // reply; drop only that batch and its staged field rows.
         if(!db.isReadOnly && db.version>=33) db.delete("creative_generated_state_attempts",null,null)
+        if (!db.isReadOnly && db.version >= 35) db.delete("scene_state_attempts", null, null)
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -141,11 +143,12 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         HistoryState.create(db)
         GeneratedState.create(db)
         addSceneRoleFields(db)
+        createSceneAttempts(db)
         insertCopy(db, "创作副本")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1 until newVersion && newVersion in 22..34) { "创作数据库缺少对应迁移" }
+        check(oldVersion in 1 until newVersion && newVersion in 22..37) { "创作数据库缺少对应迁移" }
         if (oldVersion < 2) migrateDirectory(db)
         if (oldVersion < 3) {
             // 保留原普通草稿，已有副本升级时以普通输入打开。
@@ -206,6 +209,16 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if (newVersion >= 32 && oldVersion < 32) HistoryState.create(db)
         if (newVersion >= 33 && oldVersion < 33) GeneratedState.create(db)
         if (newVersion >= 34 && oldVersion < 34) addSceneRoleFields(db)
+        if (newVersion >= 35 && oldVersion < 35) createSceneAttempts(db)
+        if (newVersion >= 36 && oldVersion in 23..35) createSessionReferences(db)
+        if (newVersion >= 37 && oldVersion in 23..36) installScenePlotEditTrigger(db)
+    }
+
+    private fun createSceneAttempts(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE scene_state_attempts(
+            id TEXT PRIMARY KEY, copy_id TEXT NOT NULL REFERENCES copies(id) ON DELETE CASCADE,
+            conversation_id TEXT NOT NULL, states TEXT NOT NULL, UNIQUE(copy_id, conversation_id)
+        )""")
     }
 
     private fun addSceneRoleFields(db: SQLiteDatabase) {
@@ -284,6 +297,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             delete("creative_story_used",null,null)
             update("threads",values("summary" to "","through" to 0,"attempted" to 0),null,null)
             update("plot_reference",values("source_label" to "","full_text" to "","early_text" to ""),null,null)
+            delete("plot_session_reference",null,null)
             // A reference combines generated summary + raw quoted excerpts. Remove only the former.
             for((id,source,pos,snippet) in queryList("SELECT thread_id,source_id,position,snippet FROM reply_references WHERE snippet LIKE '早期摘要：%'"){
                 RefSummary(getString(0),getString(1),getInt(2),getString(3))
@@ -303,6 +317,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 val obj=org.json.JSONObject(turn)
                 if(obj.has("plotReference")) {
                     obj.put("plotReference","")
+                    obj.remove("sessionReference")
                     update("scene_events",values("turn" to obj.toString()),"copy_id=? AND tick=?",args)
                 }
             }
@@ -327,10 +342,35 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         db.transaction {
             if (source.usesContactEvidence && source.contactRevision != contactDeletionRevision(copy))
                 throw StoryIssue("私聊历史已撤回，这份续写预览已失效，请重新续写。")
+            if (source.memoryKey != null && activeCycle(this, copy) != JSONArray(source.memoryKey).getLong(0))
+                throw StoryIssue("角色记忆已切换，已停止续写。")
             val encoded=encodeStory(story)
             com.example.ourworld.core.data.requireChatStorage(encoded)
             execSQL("INSERT OR REPLACE INTO continuation_drafts(copy_id,scope,payload) VALUES(?,?,?)",
                 arrayOf(copy, scope, encoded))
+        }
+    }
+
+    // Keep the next segment isolated from the adopted archive. A partial preview
+    // can only adopt statePacket, never the next segment that has no prose yet.
+    suspend fun stageStorySegment(copy: String, scope: String, story: StoryDraft, guard: StatePlanGuard,
+        work: GeneratedStateWork, packet: String): String = write { db ->
+        db.transaction {
+            val thread = requireNotNull(story.source).thread
+            requirePlanCurrent(copy, thread, guard)
+            if (hasGeneratedAttempt(copy) || generatedWork(copy, thread, guard) != work)
+                throw StoryIssue("角色设定或剧情已变化，续写预览已保留。")
+            val args = arrayOf(copy, scope)
+            fun payload() = queryList("SELECT payload FROM continuation_drafts WHERE copy_id=? AND scope=?", args) {
+                getString(0)
+            }.singleOrNull() ?: throw StoryIssue("续写预览已不存在。")
+            if (decodeStory(payload()) != story) throw StoryIssue("续写预览已更新，请重新打开。")
+            val encoded = JSONObject(encodeStory(story)).put("nextState", packet).toString()
+            com.example.ourworld.core.data.requireChatStorage(encoded)
+            check(update("continuation_drafts", values("payload" to encoded), "copy_id=? AND scope=?", args) == 1)
+            JSONObject(payload()).getString("nextState").also {
+                if (it != packet) throw StoryIssue("本段角色状态未完整写入，已暂停续写。")
+            }
         }
     }
 
@@ -348,7 +388,8 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     suspend fun storyTail(copy: String, thread: String?): Long = read { it.tail(copy, thread) }
 
     /** Adopt a continuation as an ordinary complete turn without running inference or clearing unsent text. */
-    suspend fun acceptStory(copy: String, scope: String, story: StoryDraft): String = write { db ->
+    suspend fun acceptStory(copy: String, scope: String, story: StoryDraft,
+        generated: GeneratedStateAttempt? = null): String = write { db ->
         val source = checkNotNull(story.source)
         check(source.copyId == copy && source.chapter == null && story.body.isNotBlank())
         db.transaction {
@@ -360,17 +401,29 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             if(source.overviewVersion!=overviewReset().version) throw StoryIssue("剧情概要已清空；续写预览仍保留。")
             if (payload == null || decodeStory(payload) != story || tail(copy, source.thread) != source.tailId)
                 throw StoryIssue("会话已经变化，未写入；续写预览仍保留。")
+            if (generated == null) {
+                if (activeCycle(this, copy) != null || source.memoryKey != null)
+                    throw StoryIssue("角色记忆已变化，续写预览已保留。")
+            } else {
+                requirePlanCurrent(copy, source.thread, generated.guard)
+                if (!generatedAttemptCurrent(copy, generated, source.thread) ||
+                    generatedWork(copy, source.thread, generated.guard).basis != generated.basis)
+                    throw StoryIssue("角色记忆或剧情已变化，续写预览已保留。")
+            }
             val id = source.thread ?: UUID.randomUUID().toString().also { newId ->
                 val number = queryList("SELECT next_thread_number FROM copies WHERE id=?", arrayOf(copy)) { getLong(0) }.single()
                 insertOrThrow("threads", null, values("id" to newId, "copy_id" to copy, "title" to number.toString(),
                     "updated" to System.currentTimeMillis(), "story_order" to (number + 1)))
                 update("copies", values("next_thread_number" to number + 1), "id=?", arrayOf(copy))
             }
-            if (source.thread == null) attachPending(copy, id)
+            if (source.thread == null) attachPending(copy, id, generated?.id)
             val input = appendMessage(this, copy, id, "user",
                 story.seed.takeIf(String::isNotBlank)?.let { "一句话续写：$it" } ?: "一句话续写", true, inputSplit = false)
             val reply = appendMessage(this, copy, id, "assistant", story.body, true)
-            insertOrThrow("creative_state_turns", null, values("input_id" to input, "reply_id" to reply, "changed" to 0))
+            saveUsedPlot(input, source.reference)
+            if (generated != null) confirmGeneratedState(copy, reply, generated)
+            insertOrThrow("creative_state_turns", null, values("input_id" to input, "reply_id" to reply,
+                "changed" to (generated?.changed ?: 0)))
             recordCreativeNovelTurn(copy, input, reply)
             update("copies", values("editor_thread" to id), "id=?", arrayOf(copy))
             delete("continuation_drafts", "copy_id=? AND scope=?", arrayOf(copy, scope))
@@ -717,6 +770,18 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 val replies = "reply_id IN (SELECT m.id FROM messages m JOIN threads t ON m.thread_id=t.id WHERE t.copy_id=?)"
                 delete("creative_history_state_batch", "copy_id=?", args)
                 delete("creative_story_state", "copy_id=?", args)
+                // Discard preview plans too, without deleting the author's preview text.
+                queryList("SELECT scope,payload FROM continuation_drafts WHERE copy_id=?", args) {
+                    getString(0) to getString(1)
+                }.forEach { (scope, raw) ->
+                    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@forEach
+                    if (json.has("statePacket") || json.has("nextState")) {
+                        json.remove("statePacket")
+                        json.remove("nextState")
+                        update("continuation_drafts", values("payload" to json.toString()),
+                            "copy_id=? AND scope=?", arrayOf(copy, scope))
+                    }
+                }
                 delete("creative_scene_states", "copy_id=?", args)
                 delete("creative_character_states", roles, args)
                 delete("character_interactions", roles, args)
@@ -725,7 +790,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 delete("creative_state_undo", replies, args)
                 update("creative_state_turns", values("changed" to 0, "undo_schema" to null), replies, args)
             }
-            // 首次开启仍可接续已有剧情。重新开启仅使用本次开启后的内容，保留历史供用户查看。
+            // 重开时限制旧对话原文。已保存的剧情概要由独立开关和概要清空位置控制。
             execSQL("""UPDATE copies SET state_enabled=?, memory_cycle=memory_cycle+1,
                 memory_after=CASE WHEN ?=1 AND (memory_cycle>0 OR ?=1)
                     THEN (SELECT COALESCE(MAX(id),0) FROM messages) ELSE NULL END WHERE id=?""",
@@ -875,6 +940,80 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if(db.queryList("SELECT auto_overview FROM copies WHERE id=?",arrayOf(copy)){getInt(0)!=0}.singleOrNull()==true)
             mainlineContext(db,copy,null) else ""
 
+    // Pin both summaries once per send. A background update must not change
+    // the context between planning, writing and recording the reference.
+    suspend fun turnOverviews(copy: String, thread: String?, recall: Boolean, manuscript: Boolean,
+        resetVersion: Long): TurnOverviews = read { db ->
+        db.transaction {
+            val reset = overviewReset()
+            if (reset.version != resetVersion) throw ApiError(409, "剧情概要已清空，请重新发送。")
+            if (queryList("SELECT auto_overview FROM copies WHERE id=?", arrayOf(copy)) {
+                    getInt(0) != 0
+                }.singleOrNull() != true) return@transaction TurnOverviews.disabled
+            val chapters = storyChapters(this, copy)
+            val current = chapters.singleOrNull { it.thread.id == thread }
+            if (thread != null && current == null) throw ApiError(409, "当前会话已不存在。")
+            val session = if (current == null ||
+                current.through <= reset.messageFloor || current.through > current.latest ||
+                !validChapterOverview(current.overview)) "" else {
+                if (current.overviewCurrent) current.overview
+                else "已保存到上次整理进度，后续以最近正文为准。\n" + current.overview
+            }
+            val early = if (thread != null) readCheckpoint(copy, thread).text
+                .takeUnless { it == current?.overview }.orEmpty() else ""
+            val plot = plotVersion(copy)
+            val latest = thread == null || chapters.lastOrNull()?.thread?.id == thread
+            val shared = latest && !manuscript && recall
+            // A whole-plot snapshot can also be used with cross-chat recall off
+            // when every contributing turn belongs to this very conversation.
+            val single = !shared && thread != null && plot.total.isNotBlank() && queryList(
+                """SELECT 1 FROM plot_turn WHERE copy_id=? AND seq>? AND seq<=?
+                    AND (kind<>0 OR scope<>?) LIMIT 1""",
+                arrayOf(copy, plot.floor.toString(), plot.through.toString(), thread.orEmpty())
+            ) { true }.isEmpty()
+            // The latest global total may already include a later chapter. Use
+            // the last stored total before that chapter first entered the plot.
+            val prefix = if (!shared && !single && recall)
+                queryList("""SELECT p.seq,p.total FROM plot_step p WHERE p.copy_id=? AND p.seq>?
+                    AND p.seq<COALESCE((SELECT MIN(q.seq) FROM plot_turn q
+                        LEFT JOIN threads t ON q.scope=t.id AND q.copy_id=t.copy_id AND q.kind=0
+                        WHERE q.copy_id=p.copy_id AND q.seq>? AND (q.kind<>0 OR t.id IS NULL OR
+                        t.story_order>(SELECT story_order FROM threads WHERE copy_id=p.copy_id AND id=?))),
+                        9223372036854775807) ORDER BY p.seq DESC LIMIT 1""",
+                    arrayOf(copy, plot.floor.toString(), plot.floor.toString(), thread.orEmpty())) {
+                    getLong(0) to normalizePlotSummary(getString(1))
+                }.singleOrNull() else null
+            val whole = if (shared || single) mainlineContext(this, copy, plot) else prefix?.second.orEmpty()
+            val story = when {
+                whole.isNotBlank() -> StoryMemoryUse(AiThread("shared:$copy", "本副本已整理剧情"),
+                    whole, "shared:${plot.epoch}:${prefix?.first ?: plot.through}")
+                shared || !recall -> null
+                else -> {
+                    // Older chapters may not inherit later plot events. Keep the most
+                    // recent saved prefix up to this chapter, even when later data exists.
+                    val eligible = if (thread == null) chapters else chapters.takeWhile { it.thread.id != thread } + listOfNotNull(current)
+                    val total = latestSavedFullOverview(eligible)
+                    eligible.lastOrNull { total.isNotBlank() && it.total == total && storyMemoryStatus(eligible, it.thread.id)?.totalCurrent == true }
+                        ?.let { StoryMemoryUse(it.thread, total, it.totalKey) }
+                }
+            }
+            val pendingFull = !plot.current && shared
+            val pendingSession = !plot.current && thread != null && queryList(
+                "SELECT 1 FROM plot_turn WHERE copy_id=? AND kind=0 AND scope=? AND seq>? LIMIT 1",
+                arrayOf(copy, thread, plot.through.toString())
+            ) { true }.isNotEmpty()
+            val reason = when {
+                story != null || session.isNotBlank() || early.isNotBlank() -> ""
+                pendingFull || pendingSession -> plotCoverage(copy).issue?.let { "上次整理未完成。${it.label}可在「剧情概要」中重试。" }
+                    ?: "发送时，相关剧情还没有整理成可用的概要。"
+                !recall && plot.total.isNotBlank() -> "全文概要包含其他会话，发送时未开启「记住副本内其他会话」，当前会话也没有可用概要。"
+                plot.head == plot.floor -> "发送时还没有可整理的完整剧情。首份概要会在正文完成后整理。"
+                else -> "发送时没有适用于当前会话和章节进度的概要。"
+            }
+            TurnOverviews(story, session, early, pendingFull, pendingSession, reason)
+        }
+    }
+
     private fun mainlineContext(db: SQLiteDatabase, copy: String, known:PlotVersion?): String {
         if (db.version >= 23) {
             val plot=known ?: db.plotVersion(copy)
@@ -1021,12 +1160,15 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun checkpoint(copy: String, thread: String) = read { db ->
-        db.queryList(
+        db.readCheckpoint(copy, thread)
+    }
+
+    private fun SQLiteDatabase.readCheckpoint(copy: String, thread: String): CreativeCheckpoint =
+        queryList(
             """SELECT t.summary,t.through,t.attempted, EXISTS(SELECT 1 FROM messages m
                 WHERE m.thread_id=t.id AND m.id=t.through AND m.role='assistant' AND $CONFIRMED_TURN)
                 FROM threads t WHERE t.copy_id=? AND t.id=?""", arrayOf(copy, thread),
         ) { CreativeCheckpoint(getString(0), getLong(1), getLong(2)).validated(getInt(3) != 0) }.single()
-    }
 
     suspend fun recent(copy: String, thread: String, through: Long) = read { db ->
         db.queryList(
@@ -1153,25 +1295,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         if(world.isNotBlank())payload.put("world",world)
         payload.put("completedTurns",JSONArray(turns))
         val basis=payload.toString()
-        if(guard.summariesEnabled && boundary==null){
-            val chapters=storyChapters(this,copy)
-            val summaries=linkedSetOf<String>()
-            if(guard.recall){
-                val atLatest=thread==null || chapters.lastOrNull()?.thread?.id==thread
-                val plot=plotVersion(copy)
-                val full=if(atLatest)mainlineContext(this,copy,plot)
-                    else latestSavedFullOverview(chapters.takeWhile{it.thread.id!=thread})
-                if(full.isNotBlank())summaries.add(full)
-            }
-            chapters.singleOrNull{it.thread.id==thread && it.overviewCurrent}?.overview
-                ?.takeIf(String::isNotBlank)?.let(summaries::add)
-            if(thread!=null)queryList("""SELECT t.summary,t.through,t.attempted,
-                EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.id AND m.id=t.through AND m.role='assistant' AND $CONFIRMED_TURN)
-                FROM threads t WHERE t.copy_id=? AND t.id=?""",arrayOf(copy,thread)){
-                CreativeCheckpoint(getString(0),getLong(1),getLong(2)).validated(getInt(3)!=0).text
-            }.singleOrNull()?.takeIf(String::isNotBlank)?.let(summaries::add)
-            if(summaries.isNotEmpty())payload.put("overviews",JSONArray(summaries.toList()))
-        }
+        if (guard.summariesEnabled) guard.reference.attachTo(payload)
         return GeneratedStateWork(guard.baseline,payload.toString(),basis)
     }
 
@@ -1184,22 +1308,23 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
     }
 
     suspend fun stageGeneratedState(copy:String,thread:String?,guard:StatePlanGuard,
-        work:GeneratedStateWork,changes:List<StatePlanChange>):GeneratedStateAttempt=write{db->
+        work:GeneratedStateWork,changes:List<StatePlanChange>,offstage:Set<String> = emptySet()):GeneratedStateAttempt=write{db->
         db.transaction {
             requirePlanCurrent(copy,thread,guard)
             if(hasGeneratedAttempt(copy) || generatedWork(copy,thread,guard)!=work)
                 throw ApiError(409,"角色设定、已完成剧情或记忆设定已变化，请重新发送。")
-            val commit=prepareCurrentStateCommit(guard.baseline,changes,fullSnapshot=true)
+            val active = guard.baseline.onStage(offstage)
+            val commit=prepareCurrentStateCommit(active,changes,fullSnapshot=true)
             commit.problem?.let{throw ApiError(422,"角色状态生成未通过校验（$it），本轮尚未发送正文；输入已保留。")}
             val id=UUID.randomUUID().toString()
             insertOrThrow("creative_generated_state_attempts",null,values("id" to id,"copy_id" to copy,"thread_id" to thread))
             CreativeStoryState.record(this,copy,thread,null,commit,pending=thread==null,snapshotAttempt=id)
-            // Actual persisted field deltas, scoped to this editing thread, are the
-            // exact snapshot that phase two will use. No live mirror yet.
+            // The archive UI and prose share the same chapter-scoped readback.
+            // Only the legacy cross-chapter mirror waits for a completed reply.
             val actual=readStoryState(this,copy,thread,guard.recall)
             val written = commit.writes.associate { it.owner.id to it.next }
             val persisted = actual.owners.associateBy { it.id }
-            val complete = guard.baseline.owners.all { owner ->
+            val complete = active.owners.all { owner ->
                 val stored = persisted[owner.id] ?: return@all false
                 val data = JSONObject(stored.snapshot.json)
                 val expected = JSONObject(written[owner.id] ?: owner.snapshot.json)
@@ -1210,7 +1335,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 }
             }
             if (!complete) throw ApiError(409, "角色状态未完整写入，本轮尚未发送正文；输入已保留。")
-            GeneratedStateAttempt(id,guard.copy(baseline=actual),commit.writes.size,work.basis)
+            GeneratedStateAttempt(id,guard.copy(baseline=actual),commit.writes.size,work.basis,offstage)
         }
     }
 
@@ -1227,6 +1352,21 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         }
     }
 
+    // Both ordinary sends and accepted previews use the same history links and live mirror.
+    private fun SQLiteDatabase.confirmGeneratedState(copy: String, reply: Long, generated: GeneratedStateAttempt) {
+        val sources = JSONObject(generated.basis).getJSONArray("completedTurns")
+        val replies = (0 until sources.length()).map { sources.getJSONObject(it).getLong("replyId") }.toSet()
+        val batch = if (generated.changed > 0) HistoryState.linkGenerated(this, copy, reply, replies) else null
+        val count = update("creative_story_state", values("reply_id" to reply, "history_anchor" to reply,
+            "snapshot_attempt" to null, "pending" to 0, "history_batch" to batch),
+            "copy_id=? AND snapshot_attempt=?", arrayOf(copy, generated.id))
+        if (count != generated.changed) throw ApiError(409, "本轮角色状态未完整保存。")
+        delete("creative_generated_state_attempts", "copy_id=? AND id=?", arrayOf(copy, generated.id))
+        val actual = readStoryState(this, copy, newestThread(this, copy), generated.guard.recall)
+        val mirror = StateCommit(actual.schema, actual.owners.map { StateWrite(it, it.snapshot.json) })
+        writeLiveState(this, copy, mirror).first?.let { throw ApiError(409, it) }
+    }
+
     suspend fun abandonGeneratedState(copy:String,id:String)=write{db->
         db.delete("creative_generated_state_attempts","copy_id=? AND id=?",arrayOf(copy,id));Unit
     }
@@ -1235,7 +1375,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
         copy: String, existing: String?, question: String, split: Boolean, references: List<CreativeReference>,
         story: StoryMemoryUse?, keepDraft: Boolean, earlyOverview:String = "", resetVersion:Long?=null,
         planning: StatePlanGuard? = null,
-        generated:GeneratedStateAttempt?=null,
+        generated:GeneratedStateAttempt?=null, sessionOverview:String="", skipReason:String="",
     ) = write { db ->
         db.transaction {
             planning?.let { requirePlanCurrent(copy,existing,it) }
@@ -1266,9 +1406,7 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
                 check(update("creative_generated_state_attempts",values("thread_id" to id,"input_id" to inputId),
                     "copy_id=? AND id=?",arrayOf(copy,it.id))==1)
             }
-            insertOrThrow("plot_reference",null,values("input_id" to inputId,
-                "source_label" to if(story==null) "" else if(story.through.id.startsWith("shared:")) "同副本全文概要" else "截至「"+story.through.title+"」的前文概要",
-                "full_text" to story?.text.orEmpty(),"early_text" to earlyOverview))
+            saveUsedPlot(inputId, story.reference(sessionOverview, earlyOverview), skipReason)
             delete("creative_story_used", "thread_id=?", arrayOf(id))
             if (story != null) insertOrThrow("creative_story_used", null, values(
                 "thread_id" to id, "source_id" to story.through.id, "title" to story.through.title,
@@ -1345,20 +1483,9 @@ internal class CreativeStore private constructor(context: Context) : SQLiteOpenH
             var generatedChanged=0
             if(generated!=null){
                 if(canFinalize){
-                    val sources=JSONObject(generated.basis).getJSONArray("completedTurns")
-                    val replyIds=(0 until sources.length()).map{sources.getJSONObject(it).getLong("replyId")}.toSet()
-                    val batch=if(generated.changed>0)HistoryState.linkGenerated(this,copy,id,replyIds) else null
-                    update("creative_story_state",values("reply_id" to id,"history_anchor" to id,"snapshot_attempt" to null,
-                        "pending" to 0,"history_batch" to batch),
-                        "copy_id=? AND snapshot_attempt=?",arrayOf(copy,generated.id))
+                    confirmGeneratedState(copy, id, generated)
                     generatedChanged=generated.changed
-                }
-                delete("creative_generated_state_attempts","copy_id=? AND id=?",arrayOf(copy,generated.id))
-                if(canFinalize){
-                    val actual=readStoryState(this,copy,newestThread(this,copy),recall)
-                    val mirror=StateCommit(actual.schema,actual.owners.map{StateWrite(it,it.snapshot.json)})
-                    writeLiveState(this,copy,mirror).first?.let{throw ApiError(409,it)}
-                }
+                } else delete("creative_generated_state_attempts","copy_id=? AND id=?",arrayOf(copy,generated.id))
             }
             val changed = writes.size + generatedChanged
             insertOrThrow("creative_state_turns", null, values("input_id" to start.inputId, "reply_id" to id,

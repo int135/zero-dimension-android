@@ -109,6 +109,7 @@ data class WorldTurn(
     val plotReference:String? = null, // null = old turn without a recorded snapshot; empty = not used.
     val roleStates: Map<String, String> = emptyMap(),
     val memoryCycle: Long = 0, // 标明对话属于哪次开启，旧版本默认 0。
+    val sessionReference: String = "",
 ) {
     val timeline get() = displayTime(tick, time)
     val isContinuation get() = userText.isEmpty()

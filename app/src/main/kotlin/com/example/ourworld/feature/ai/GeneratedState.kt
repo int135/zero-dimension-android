@@ -5,7 +5,8 @@ import com.example.ourworld.feature.ai.state.StateBaseline
 import com.example.ourworld.feature.ai.state.StatePlanGuard
 
 internal data class GeneratedStateWork(val baseline:StateBaseline,val payload:String,val basis:String)
-internal data class GeneratedStateAttempt(val id:String,val guard:StatePlanGuard,val changed:Int,val basis:String)
+internal data class GeneratedStateAttempt(val id:String,val guard:StatePlanGuard,val changed:Int,val basis:String,
+    val offstage: Set<String> = emptySet())
 
 /** A durable staging anchor owned by one active creative request. The real
  * field deltas are written before prose, then attached to its complete reply

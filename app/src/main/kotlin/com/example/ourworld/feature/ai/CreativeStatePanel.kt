@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ourworld.feature.ai.state.StateBaseline
 import com.example.ourworld.feature.ai.state.StateOwner
@@ -41,7 +40,8 @@ private fun StateBaseline.summary(owner: StateOwner): String {
     }.distinct().joinToString(" · ")
     if (details.isNotEmpty()) return details
     val overview = fields.firstOrNull { it.id == "overview" } ?: return ""
-    return data.stateValue(overview.path)?.toEditorText()?.trim().orEmpty()
+    return data.stateValue(overview.path)?.toEditorText()?.trim()?.takeIf(String::isNotBlank)
+        ?.let { "旧版手动概述：$it" }.orEmpty()
 }
 
 internal fun StateBaseline.chatPreview(): String {
@@ -61,6 +61,8 @@ internal fun CreativeStatePanel(
     onEdit: (StateOwner) -> Unit,
     onEditFields: () -> Unit,
     onClose: () -> Unit,
+    readOnly: Boolean = false,
+    offstage: Set<String> = emptySet(),
 ) {
     AlertDialog(
         onDismissRequest = onClose,
@@ -69,7 +71,8 @@ internal fun CreativeStatePanel(
             LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Text(
-                        if (state.owners.none { it.scope == StateScope.Role }) {
+                        if (readOnly) "正文生成中。本轮状态已写入，若正文中断将恢复上一轮。"
+                        else if (state.owners.none { it.scope == StateScope.Role }) {
                             "在「设定 → 角色」里新增角色，AI 才能跟踪该角色。"
                         } else "点击角色可校正状态。这里显示当前章节的记录，不包含后续剧情。",
                         style = MaterialTheme.typography.bodySmall,
@@ -78,13 +81,13 @@ internal fun CreativeStatePanel(
                 }
                 items(state.owners, key = { it.scope.name + it.id }) { owner ->
                     val summary = remember(state, owner) { state.summary(owner) }
-                    TextButton(onClick = { onEdit(owner) }, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { onEdit(owner) }, enabled = !readOnly, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(owner.title, style = MaterialTheme.typography.titleSmall)
+                            Text(owner.title + if (owner.target in offstage) " · 本轮不在场，保留原记录" else "",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary)
                             Text(
-                                summary.ifBlank { "暂无状态，可手动填写" },
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                summary.ifBlank { if (readOnly) "暂无记录" else "暂无状态，可手动填写" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -92,7 +95,7 @@ internal fun CreativeStatePanel(
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-                item {
+                if (!readOnly) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = onEditFields) { Text("状态字段") }
                     }

@@ -58,10 +58,16 @@ internal fun StateBaseline.explicitModelState(): StateBaseline = copy(owners = o
         json = projectState(org.json.JSONObject(owner.snapshot.json), fields).toString()))
 })
 
+internal fun initialStateReference(baseline: StateBaseline): String {
+    val visible = baseline.explicitModelState()
+    if (visible.owners.isEmpty()) return ""
+    return "【轮初档案 · 供本轮更新】\n" + stateSnapshotData(visible, explicitOnly = true).trimEnd()
+}
+
 internal fun mainlineStateSnapshot(baseline: StateBaseline): String {
     val visible = baseline.explicitModelState()
     if (visible.owners.isEmpty()) return ""
-    return "【当前状态池】\n当前状态以这里已确认的记录为准。\n" + stateSnapshotData(visible, explicitOnly = true).trimEnd()
+    return "【当前状态池】\n本轮正文结束时以这些已核对的状态为准。\n" + stateSnapshotData(visible, explicitOnly = true).trimEnd()
 }
 
 // 补取只还原这一轮的增量，不重写正文，不重复发送其他章节。

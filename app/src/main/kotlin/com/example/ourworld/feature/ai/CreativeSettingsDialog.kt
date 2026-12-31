@@ -47,6 +47,9 @@ internal fun CreativeSettingsDialog(
     onDismiss: () -> Unit,
     memory: Boolean = false,
     embedded: Boolean = false,
+    openArchive: Boolean = false,
+    readOnly: Boolean = false,
+    offstage: Set<String> = emptySet(),
 ) {
     val scope = rememberCoroutineScope()
     val settingsScroll = rememberLazyListState()
@@ -57,12 +60,12 @@ internal fun CreativeSettingsDialog(
     var playerDraft by key(repository.copyId) {
         rememberSaveable(stateSaver = playerRoleDraftSaver) { mutableStateOf<PlayerRoleCard?>(null) }
     }
-    var state by remember(repository, thread) { mutableStateOf<StateBaseline?>(null) }
+    var state by remember(repository, thread, readOnly) { mutableStateOf<StateBaseline?>(null) }
     var stateOwner by remember(repository, thread) { mutableStateOf<StateOwner?>(null) }
     var editingFrame by remember(repository) { mutableStateOf(false) }
     var showingReferences by remember(repository, thread) { mutableStateOf(false) }
     var storyTarget by remember(repository, thread) { mutableStateOf<AiThread?>(null) }
-    var showingAdvanced by remember(repository, thread) { mutableStateOf(false) }
+    var showingAdvanced by remember(repository, thread) { mutableStateOf(openArchive) }
     var editing by remember(repository) { mutableStateOf<CreativeCharacter?>(null) }
     var deleting by remember(repository) { mutableStateOf(false) }
     var working by remember(repository) { mutableStateOf(false) }
@@ -70,7 +73,7 @@ internal fun CreativeSettingsDialog(
     var error by remember(repository) { mutableStateOf<String?>(null) }
 
     // 共用设定与角色卡分别保存，修改任意角色后继续留在当前副本的列表里。
-    LaunchedEffect(repository, thread, refresh) {
+    LaunchedEffect(repository, thread, refresh, readOnly) {
         try {
             characters = repository.chapterCharacters(thread)
             if (!memory) playerRole = repository.playerRole()
@@ -188,7 +191,9 @@ internal fun CreativeSettingsDialog(
             state = baseline,
             onEdit = { stateOwner = it; error = null },
             onEditFields = { editingFrame = true; error = null },
-            onClose = { showingAdvanced = false },
+            onClose = { if (openArchive) onDismiss() else showingAdvanced = false },
+            readOnly = readOnly,
+            offstage = offstage,
         )
         return
     }

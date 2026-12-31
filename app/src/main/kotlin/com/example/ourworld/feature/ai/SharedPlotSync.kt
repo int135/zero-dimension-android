@@ -5,6 +5,8 @@ import com.example.ourworld.core.data.LocalModelClient
 import com.example.ourworld.core.data.LocalModelMessage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.takeWhile
 import org.json.JSONObject
@@ -118,6 +120,15 @@ internal class SharedPlotSync(private val db:()->SQLiteDatabase, private val bat
     suspend fun sync(copy:String, manual:Boolean=false):Boolean {
         val task=request(copy,manual)
         return if(manual) task.await() else withTimeoutOrNull(autoWindowMillis){task.await()} ?: false
+    }
+
+    // A first summary may need the whole model timeout. With an existing fallback, keep sends responsive.
+    // Joining neither requeues work nor cancels the shared worker if the author stops this send.
+    suspend fun awaitPending(copy: String, hasSaved: Boolean, ready: suspend () -> Boolean) {
+        withTimeoutOrNull(if (hasSaved) minOf(3_000L, batchMillis) else batchMillis + 1_000L) {
+            // Each successful batch can make this thread usable before the whole backlog finishes.
+            running.combine(changes) { active, _ -> copy in active }.first { active -> !active || ready() }
+        }
     }
 
     fun request(copy:String, manual:Boolean=false):Deferred<Boolean> {

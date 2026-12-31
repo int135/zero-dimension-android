@@ -9,6 +9,8 @@ import com.example.ourworld.feature.ai.state.StateSchema
 import com.example.ourworld.feature.ai.state.StateScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -20,6 +22,9 @@ internal interface WorldStore {
     fun plotTurnCommitted(copy: String) {}
     suspend fun select(id: String)
     fun contactHistory(copy: String, roles: List<String>): List<com.example.write.contacts.ContactExchange> = emptyList()
+    fun sessionOverview(world: World): String = ""
+    fun stageStates(before: World, turnId: String, states: Map<String, String>): Map<String, String> = states
+    fun discardStates(turnId: String) {}
     /** Compare the snapshot, including the cast, with current data in the same transaction. */
     fun commit(before: World, after: World)
     fun recall(before: World, after: World, line: WorldLine) = commit(before, after)
@@ -205,32 +210,43 @@ internal class WorldRepository(
         val session = world.activeConversation ?: throw ApiError(409, "请先选择会话。")
         world.saveConversation(session.copy(memoryCycle = session.memoryCycle + 1)).copy(
             turns = world.turns.map { turn ->
-                if (turn.conversationId != session.id) turn else turn.copy(
-                    roleStates = emptyMap(), replies = turn.replies.map { it.copy(state = "") },
-                )
+                if (turn.conversationId != session.id) turn else turn.withoutRoleState()
             },
         )
     }
 
-    suspend fun send(id: String, text: String, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world ->
-        world.generate(text, target, continuation = false)
+    internal data class PendingStates(val id: String, val copy: String, val session: String, val values: Map<String,String>)
+    val pendingStates = MutableStateFlow<PendingStates?>(null)
+
+    suspend fun send(id: String, text: String, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world, turnId ->
+        world.generate(turnId, text, target, continuation = false)
     }
 
-    suspend fun sendSplit(id: String, input: WorldInput, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world ->
-        world.generate(input.message(), target, continuation = false, splitInput = input)
+    suspend fun sendSplit(id: String, input: WorldInput, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world, turnId ->
+        world.generate(turnId, input.message(), target, continuation = false, splitInput = input)
     }
 
-    suspend fun continueConversation(id: String, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world ->
-        world.generate("", target, continuation = true)
+    suspend fun continueConversation(id: String, target: String? = null, expected: World? = null) = freshTurn(id,expected) { world, turnId ->
+        world.generate(turnId, "", target, continuation = true)
     }
 
-    private suspend fun freshTurn(id:String,expected:World?,generate:suspend (World)->World):WorldBook {
+    private suspend fun freshTurn(id:String,expected:World?,generate:suspend (World,String)->World):WorldBook {
         store.syncPlot(id)
-        return update(id) { world ->
-            // The saved overview or player card may have changed since this composer was painted.
-            world.checkExpected(expected?.copy(mainline=world.mainline, playerRole=world.playerRole))
-            generate(world)
-        }.also { store.plotTurnCommitted(id) }
+        val turnId = UUID.randomUUID().toString()
+        var staged = false
+        var saved = false
+        try {
+            return update(id) { world ->
+                world.checkExpected(expected?.copy(mainline=world.mainline, playerRole=world.playerRole))
+                staged = world.memoryEnabled
+                generate(world, turnId)
+            }.also { saved = true; store.plotTurnCommitted(id) }
+        } finally {
+            if (staged) {
+                pendingStates.value?.takeIf { it.id == turnId }?.let { pendingStates.compareAndSet(it, null) }
+                if (!saved) withContext(NonCancellable + Dispatchers.IO) { store.discardStates(turnId) }
+            }
+        }
     }
 
     suspend fun rewind(id: String, turnId: String, expected: World? = null) = update(id) { world ->
@@ -254,27 +270,31 @@ internal class WorldRepository(
         if (expected != null && this != expected) throw ApiError(409, "会话或角色已更改，请重新打开后操作。")
     }
 
-    private suspend fun World.generate(text: String, target: String?, continuation: Boolean, splitInput: WorldInput? = null): World {
+    private suspend fun World.generate(turnId: String, text: String, target: String?, continuation: Boolean, splitInput: WorldInput? = null): World {
         val session = activeConversation ?: throw ApiError(409, "请先选择会话。")
         val route = model()
         val speakers = validatedSpeakers(text, target, continuation, splitInput)
-        // Apply deltas to this turn's view first. Persist them with the completed
-        // response in the existing compare-and-commit transaction.
+        val reference = sceneReference(store.sessionOverview(this))
+        // Read back the entire cast before prose. No database lock spans either request.
         val states = if (memoryEnabled) {
             suspend fun ensureCurrent() {
                 currentCoroutineContext().ensureActive()
                 if (store.read().active != this) throw ApiError(409, "会话或角色已更改，请重新发送。")
             }
-            val staged = generateRoleStates(route, text, continuation, splitInput, speakers.second, ::ensureCurrent)
+            val staged = generateRoleStates(route, text, continuation, splitInput, speakers.second, ::ensureCurrent, reference)
             ensureCurrent()
-            staged
+            val actual = store.stageStates(this, turnId, staged)
+            if (actual != staged) throw ApiError(409, "角色状态未完整写入，本轮尚未生成正文。")
+            pendingStates.value = PendingStates(turnId, id, session.id, actual)
+            actual
         } else emptyMap()
-        val request = request(text, target, route.online, continuation, splitInput, states, speakers) {
+        val request = request(text, target, route.online, continuation, splitInput, states, speakers, reference) {
             roles -> store.contactHistory(id, roles)
         }
         val replies = request.parse(route.complete(request))
-        val turn = WorldTurn(UUID.randomUUID().toString(), place, text, replies,
-            tick + 1, time, present.map { it.id }, session.id, splitInput, request.plotReference, states, session.memoryCycle)
+        val turn = WorldTurn(turnId, place, text, replies,
+            tick + 1, time, present.map { it.id }, session.id, splitInput, request.plotReference, states,
+            session.memoryCycle, reference.session)
         return saveConversation(session).copy(tick = turn.tick, turns = turns + turn).refreshMemories()
     }
 

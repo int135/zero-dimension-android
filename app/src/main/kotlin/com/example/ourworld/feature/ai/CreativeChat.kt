@@ -144,7 +144,8 @@ internal fun Chat(
     var dormantMemory by remember(repository) { mutableStateOf(false) }
     var showStoryLibrary by remember(repository) { mutableStateOf(false) }
     var editRoles by remember(repository, thread) { mutableStateOf(false) }
-    var inspectMemory by remember(repository, thread) { mutableStateOf(false) }
+    var inspectMemory by remember(repository) { mutableStateOf(false) }
+    var inspectTurn by remember(repository) { mutableStateOf(false) }
     var memoryNotice by remember(repository) { mutableStateOf<String?>(null) }
     var recoveryNotice by remember(repository) { mutableStateOf<String?>(null) }
     var request by remember(repository) { mutableStateOf<Job?>(null) }
@@ -449,7 +450,10 @@ internal fun Chat(
     // 复用当前副本的角色编辑器，关闭后继续原会话并保留草稿。
     if (showStoryLibrary) CreativeStoryLibraryDialog(repository, scope) { showStoryLibrary = false }
     if (editRoles) CreativeSettingsDialog(repository, thread, onDismiss = { editRoles = false })
-    if (inspectMemory) CreativeSettingsDialog(repository, thread, onDismiss = { inspectMemory = false }, memory = true)
+    val canInspectTurn = memoryOn == true && request != null && diagnostic.latest?.accepted == true && !updating
+    if (inspectMemory) CreativeSettingsDialog(repository, thread, onDismiss = { inspectMemory = false },
+        memory = true, openArchive = inspectTurn, readOnly = request != null,
+        offstage = diagnostic.latest?.takeIf { it.accepted }?.offstage.orEmpty())
     val completedInputs = remember(messages) { messages.filter { it.role == "assistant" && it.complete }
         .mapNotNull { it.inputId }.toSet() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -560,8 +564,9 @@ internal fun Chat(
                         }
                     }
                 })
-                com.example.write.RoleMemoryTool(memoryOn, canUseActions, "creative.role-memory",
-                    "主线当前副本", onInspect = { inspectMemory = true }, dormant = dormantMemory) { enabled ->
+                com.example.write.RoleMemoryTool(memoryOn, canUseActions || canInspectTurn, "creative.role-memory",
+                    "主线当前副本", onInspect = { inspectTurn = canInspectTurn; inspectMemory = true },
+                    dormant = dormantMemory, inspectOnly = canInspectTurn) { enabled ->
                     diagnostic.clear()
                     updating = true
                     error = null
@@ -624,7 +629,9 @@ internal fun Chat(
             catch(_:Exception){failed=true}
             finally {loading=false}
         }
-        PlotReferenceDialog(reference,loading,failed){showUsedPlot=false}
+        PlotReferenceDialog(reference, loading, failed, onOverview = { showStoryLibrary = true }) {
+            showUsedPlot = false
+        }
     }
 
     if (showSource && manuscript != null) {
@@ -684,6 +691,7 @@ internal fun Chat(
             clear = { legacy -> repository.clearStory(thread, legacy) },
             source = { direction -> repository.continuationSource(thread, direction) },
             validate = { story -> repository.checkContinuation(story, thread) },
+            prepare = { story, words -> repository.planContinuation(thread, story, words) },
             generate = { turn ->
                 diagnostic.clear()
                 repository.generateStoryTurn(turn)

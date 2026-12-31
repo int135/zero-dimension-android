@@ -1,6 +1,7 @@
 package com.example.ourworld.feature.ai
 
 import kotlinx.coroutines.currentCoroutineContext
+import com.example.ourworld.feature.ai.state.PROSE_STATE_RULE
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,29 +38,37 @@ private fun hanEnd(text: String, limit: Int): Int {
 internal fun encodeStory(draft: StoryDraft): String = JSONObject()
     .put("seed", draft.seed).put("target", draft.target).put("outline", draft.outline)
     .apply { draft.source?.let { put("source", it.json()) } }
+    .put("statePacket", draft.statePacket)
     .put("parts", JSONArray(draft.parts)).put("finished", draft.finished).toString()
 
 internal fun decodeStory(payload: String): StoryDraft {
     val json = JSONObject(payload)
     val parts = json.getJSONArray("parts")
     return StoryDraft(json.getString("seed"), json.getInt("target"), json.getString("outline"),
-        List(parts.length()) { parts.getString(it) }, json.getBoolean("finished"), json.optJSONObject("source")?.let(StorySource::decode))
+        List(parts.length()) { parts.getString(it) }, json.getBoolean("finished"), json.optJSONObject("source")?.let(StorySource::decode),
+        json.opt("statePacket") as? String)
 }
 
 /** Immutable same-copy excerpts, pinned when the author starts; never a generated plan. */
 internal data class StorySource(val copyId: String, val thread: String?, val chapter: Long?,
     val revision: Long, val tailId: Long, val facts: String, val contactRevision: Long = 0, val overviewVersion:Long=0,val overviewEnabled:Boolean=true,
-    val playerRole: PlayerRoleCard = PlayerRoleCard()) {
-    init { require(copyId.isNotBlank() && facts.isNotBlank()) }
+    val playerRole: PlayerRoleCard = PlayerRoleCard(), val memoryKey: String? = null,
+    val reference: PlotReference = PlotReference()) {
+    init { require(copyId.isNotBlank() && (facts.isNotBlank() || !reference.empty)) }
     val usesContactEvidence get() = "\n同副本私信摘录（" in facts || facts.startsWith("同副本私信摘录（")
     fun json() = JSONObject().put("copy", copyId).put("thread", thread ?: JSONObject.NULL)
         .put("chapter", chapter ?: JSONObject.NULL).put("revision", revision).put("tailId", tailId).put("facts", facts).put("contactRevision", contactRevision).put("overviewVersion",overviewVersion).put("overviewEnabled",overviewEnabled)
         .apply { if (!playerRole.isEmpty) put("playerRole", playerRole.encode()) }
+        .put("memoryKey", memoryKey)
+        .apply { if (!reference.empty) put("reference", reference.json().put("label", reference.label)) }
     companion object {
         fun decode(j: JSONObject) = StorySource(j.getString("copy"),
             if (j.isNull("thread")) null else j.getString("thread"), if (j.isNull("chapter")) null else j.getLong("chapter"),
             j.getLong("revision"), j.getLong("tailId"), j.getString("facts"), j.optLong("contactRevision", 0L),j.optLong("overviewVersion",0L),j.optBoolean("overviewEnabled",true),
-            PlayerRoleCard.decode(j.optString("playerRole")))
+            PlayerRoleCard.decode(j.optString("playerRole")), j.opt("memoryKey") as? String,
+            j.optJSONObject("reference")?.let {
+                PlotReference(it.optString("label"),it.optString("full"),it.optString("early"),session=it.optString("session"))
+            } ?: PlotReference())
     }
 }
 
@@ -70,6 +79,7 @@ internal data class StoryDraft(
     val parts: List<String> = emptyList(),
     val finished: Boolean = false,
     val source: StorySource? = null, // null only for old outline-first jobs, kept for local preview
+    val statePacket: String? = null, // Only the last completed segment may be adopted.
 ) {
     val body = parts.joinToString("\n\n")
     val count = hanCount(body)
@@ -82,6 +92,7 @@ internal data class StoryDraft(
 
 private fun tolerance(target: Int) = (target / 100).coerceAtMost(100)
 internal data class StoryPrompt(val instruction: String, val prompt: String, val tokenBudget: Int)
+internal data class StorySegmentState(val packet: String, val snapshot: String)
 internal class StoryIssue(message: String) : Exception(message)
 
 private fun String.tail(limit: Int): String {
@@ -114,6 +125,7 @@ private fun usableProse(raw: String, draft: StoryDraft, request: Int, final: Boo
 /** Single route; all continuation segments have bounded context, never the whole manuscript. */
 internal class OneLineWriter(
     online: Boolean,
+    private val prepare: suspend (StoryDraft, Int) -> StorySegmentState? = { _, _ -> null },
     private val generate: suspend (StoryPrompt) -> String,
 ) {
     private val step = if (online) 1100 else 600
@@ -132,13 +144,19 @@ internal class OneLineWriter(
             val left = current.target - current.count
             val final = left <= step + step / 4
             val wanted = if (final) left else minOf(step, left / 2)
+            val state = if (source.memoryKey == null) null else {
+                prepare(current, wanted) ?: throw StoryIssue("本段尚未写入角色状态，已暂停续写。")
+            }
             val turn = StoryPrompt(
                 "承接原作末尾，按作者指定走向续写正文，保留角色、关系及既有事实，不复述前文或强行完结。\n默认以用户“我”的第一人称叙述，其他角色用姓名指代，不擅自给玩家起名。对白用中文双引号括起，独立成段，与旁白分开。\n视角和排版遵从作者明确要求。"
-                    .withPlayerRole(source.playerRole),
+                    .withPlayerRole(source.playerRole) + (if (state == null) "" else "\n$PROSE_STATE_RULE") +
+                    (if (source.reference.empty) "" else "\n$OVERVIEW_GUIDE"),
                 buildString {
+                    if (!source.reference.empty) appendLine(source.reference.sections())
                     appendLine(source.facts)
                     if (current.seed.isNotBlank()) appendLine("作者给接下来的方向：${current.seed}")
                     if (current.body.isNotEmpty()) appendLine("本次续写最新末尾（从这里接）：${current.body}")
+                    if (state != null) appendLine(state.snapshot)
                     appendLine("本次新增已写 ${current.count} / ${current.target} 汉字。本次只写约 $wanted 个汉字，标点不计。")
                     append(if (final) "到达本次篇幅后自然停在完整句末，不必收束全章或全书。"
                         else "只写随后发生的正文，在完整句末停笔。")
@@ -147,7 +165,7 @@ internal class OneLineWriter(
             )
             val part = request(turn) { usableProse(it, current, wanted, final) }
             val done = final && left - hanCount(part) <= tolerance(current.target)
-            current = current.copy(parts = current.parts + part, finished = done)
+            current = current.copy(parts = current.parts + part, finished = done, statePacket = state?.packet)
             checkpoint(current)
         }
         return current

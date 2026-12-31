@@ -35,6 +35,7 @@ internal data class StateJsonDiagnostic(
     val status: String,
     val observedChars: Long,
     val prefixOnly: Boolean,
+    val offstage: Set<String> = emptySet(),
 )
 
 /** A short-lived transport observer. Never includes request bodies, provider error bodies or reasoning fields.
@@ -113,7 +114,7 @@ internal fun StateJsonDialog(result: StateJsonDiagnostic, onClose: () -> Unit) {
         title = { Text("本轮状态 JSON") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("仅用于本次第一阶段诊断，不属于剧情，也不保存到历史。",
+            Text("这里显示本轮状态生成结果及保存进度。原始 JSON 不写入剧情或对话历史。",
                     style = MaterialTheme.typography.bodySmall)
                 Text(result.status, color = if (result.accepted) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

@@ -166,7 +166,8 @@ internal fun CreativeStateValuesDialog(
                             else -> value?.toEditorText().orEmpty()
                         },
                         onValueChange = { edits = edits + (field.path to it) },
-                        label = { Text(field.path.removePrefix("/") + if (field.locked) " · 仅手动" else "") },
+                        label = { Text(if (field.id == "overview") "旧版概述 · 仅手动"
+                            else field.path.removePrefix("/") + if (field.locked) " · 仅手动" else "") },
                         supportingText = when (field.kind) {
                             StateKind.List -> ({ Text("每行一项") })
                             StateKind.Flag -> ({ Text("填是或否") })
